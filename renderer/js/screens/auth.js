@@ -69,11 +69,15 @@ const AUTH_SCREEN = {
           </div>
           <button type="submit" id="unlock-btn" class="btn btn-primary btn-lg" style="width:100%;margin-top:8px">Unlock Drive</button>
         </form>
+        <div class="auth-footer" style="margin-top:16px;display:flex;justify-content:center;gap:14px;">
+          <a id="goto-setup-from-unlock">← Change / Setup Drive</a>
+        </div>
       </div>
     `;
   },
 
-  _renderSetupDriveForm() {
+  _renderSetupDriveForm(opts = {}) {
+    const backLabel = opts.fromCreateOwner ? '← Back to Owner Setup' : '← Back to Sign In';
     return `
       <div class="auth-card">
         <h2>Setup Storage Drive</h2>
@@ -92,8 +96,9 @@ const AUTH_SCREEN = {
           </div>
           <button type="submit" id="setup-drive-btn" class="btn btn-primary btn-lg" style="width:100%;margin-top:8px">Initialize Storage Drive</button>
         </form>
-        <div class="auth-footer" style="margin-top:16px;">
-          <a id="goto-login-from-setup">Back to Sign In</a>
+        <div class="auth-footer" style="margin-top:16px;display:flex;justify-content:center;gap:14px;flex-wrap:wrap;">
+          <a id="goto-login-from-setup">${backLabel}</a>
+          ${opts.fromCreateOwner ? `<a id="goto-readonly-from-setup">Sign In Screen</a>` : ''}
         </div>
       </div>
     `;
@@ -139,6 +144,10 @@ const AUTH_SCREEN = {
           </div>` : ''}
           <button type="submit" id="create-owner-btn" class="btn btn-primary btn-lg" style="width:100%;margin-top:8px">Create Owner Account</button>
         </form>
+        <div class="auth-footer" style="margin-top:16px;display:flex;justify-content:center;gap:14px;flex-wrap:wrap;">
+          <a id="goto-change-drive-from-owner">← Back / Change Drive</a>
+          <a id="goto-login">Go to Sign In</a>
+        </div>
       </div>
     `;
   },
@@ -181,12 +190,15 @@ const AUTH_SCREEN = {
         btn.disabled = false; btn.textContent = 'Unlock Drive';
       }
     });
+    document.getElementById('goto-setup-from-unlock')?.addEventListener('click', () => {
+      this.showSetupDrive({ fromUnlock: true, driveLetter });
+    });
     this._bindAuthThemeToggle();
   },
 
-  async showSetupDrive() {
+  async showSetupDrive(opts = {}) {
     const el = document.getElementById('auth-right');
-    if (el) el.innerHTML = this._renderSetupDriveForm();
+    if (el) el.innerHTML = this._renderSetupDriveForm(opts);
     const sel = document.getElementById('setup-drive-select');
     try {
       const drives = await API.invoke('vault:listDrives') || [];
@@ -200,7 +212,21 @@ const AUTH_SCREEN = {
       sel.innerHTML = '<option value="">Insert USB Drive...</option>';
     }
 
-    document.getElementById('goto-login-from-setup')?.addEventListener('click', () => this.showLogin({ readOnly: true }));
+    document.getElementById('goto-login-from-setup')?.addEventListener('click', () => {
+      if (opts.fromCreateOwner && opts.ownerOpts) {
+        this.showCreateOwner(opts.ownerOpts);
+      } else if (opts.fromUnlock) {
+        this.showUnlockDrive(opts.driveLetter);
+      } else if (typeof APP !== 'undefined' && APP._checkFirstTime) {
+        APP._checkFirstTime();
+      } else {
+        this.showLogin({ readOnly: true });
+      }
+    });
+    document.getElementById('goto-readonly-from-setup')?.addEventListener('click', () => {
+      const connected = !!(APP && APP._vaultState && !APP._vaultState.isLocked && APP._vaultState.driveLetter);
+      this.showLogin({ readOnly: !connected, hasOwner: false });
+    });
     document.getElementById('setup-drive-form')?.addEventListener('submit', async (e) => {
       e.preventDefault();
       const driveLetter = sel.value;
@@ -229,9 +255,10 @@ const AUTH_SCREEN = {
   },
 
   showCreateOwner(opts = {}) {
+    this._lastOwnerOpts = opts;
     const el = document.getElementById('auth-right');
     if (el) el.innerHTML = this._renderCreateOwnerForm(opts);
-    this._bindCreateOwnerEvents();
+    this._bindCreateOwnerEvents(opts);
     this._bindAuthThemeToggle();
   },
 
@@ -277,14 +304,14 @@ const AUTH_SCREEN = {
     });
 
     document.getElementById('goto-create-owner')?.addEventListener('click', () => {
-      this.showCreateOwner();
+      this.showCreateOwner(this._lastOwnerOpts || {});
     });
     document.getElementById('goto-setup-drive')?.addEventListener('click', () => {
       this.showSetupDrive();
     });
   },
 
-  _bindCreateOwnerEvents() {
+  _bindCreateOwnerEvents(opts = {}) {
     const form = document.getElementById('create-owner-form');
     const btn = document.getElementById('create-owner-btn');
 
@@ -351,8 +378,13 @@ const AUTH_SCREEN = {
       }
     });
 
+    document.getElementById('goto-change-drive-from-owner')?.addEventListener('click', () => {
+      this.showSetupDrive({ fromCreateOwner: true, ownerOpts: opts });
+    });
+
     document.getElementById('goto-login')?.addEventListener('click', () => {
-      this.showLogin();
+      const connected = !!(APP && APP._vaultState && !APP._vaultState.isLocked && APP._vaultState.driveLetter);
+      this.showLogin({ readOnly: !connected, hasOwner: false });
     });
   },
 

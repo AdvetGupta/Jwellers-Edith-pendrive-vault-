@@ -122,7 +122,7 @@ class CommunicationService {
 
   _buildMessage(messageType, { customer, billId, paymentId, data = {} }) {
     const shop = this._getShopDetails();
-    const shopName = (shop && shop.shop_name && shop.shop_name.trim()) ? shop.shop_name.trim() : "ad jwellers";
+    const shopName = (shop && shop.shop_name && shop.shop_name.trim()) ? shop.shop_name.trim() : "Jwellers Edith";
     const customerName = (customer && customer.name && customer.name.trim()) ? customer.name.trim() : "Customer";
     const shopContact = shop.whatsapp_number || shop.phone || shop.phone1 || "";
     const contactLineH = shopContact ? ("\n📞 *संपर्क:* " + shopContact) : "";
@@ -225,9 +225,9 @@ class CommunicationService {
         const row = db.prepare("SELECT * FROM shop_settings WHERE id = 1").get();
         if (row && row.shop_name) return row;
       }
-      return { shop_name: 'ad jwellers', phone: '9179783789', whatsapp_number: '9179783789' };
+      return { shop_name: 'Jwellers Edith', phone: '', whatsapp_number: '' };
     } catch {
-      return { shop_name: 'ad jwellers', phone: '9179783789', whatsapp_number: '9179783789' };
+      return { shop_name: 'Jwellers Edith', phone: '', whatsapp_number: '' };
     }
   }
 
