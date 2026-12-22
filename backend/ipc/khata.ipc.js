@@ -45,26 +45,26 @@ const handlers = [
   },
   {
     channel: 'khata:recordOpeningBalance',
-    handler: async (event, { customerId, amount, notes } = {}) => {
+    handler: async (event, { customerId, amount, notes, transactionDate } = {}) => {
       const userId = getUserIdFromEvent(event);
       requirePermission(userId, 'khata.adjust');
-      return khataService.recordOpeningBalance(customerId, amount, userId, notes);
+      return khataService.recordOpeningBalance(customerId, amount, userId, notes, transactionDate);
     }
   },
   {
     channel: 'khata:recordDeposit',
-    handler: async (event, { customerId, amount, notes } = {}) => {
+    handler: async (event, { customerId, amount, notes, transactionDate } = {}) => {
       const userId = getUserIdFromEvent(event);
       requirePermission(userId, 'khata.adjust');
-      return khataService.recordDeposit(customerId, amount, userId, notes);
+      return khataService.recordDeposit(customerId, amount, userId, notes, transactionDate);
     }
   },
   {
     channel: 'khata:reduceDeposit',
-    handler: async (event, { customerId, amount, notes, reason } = {}) => {
+    handler: async (event, { customerId, amount, notes, reason, transactionDate } = {}) => {
       const userId = getUserIdFromEvent(event);
       requirePermission(userId, 'khata.adjust');
-      return khataService.reduceDeposit(customerId, amount, userId, notes, reason);
+      return khataService.reduceDeposit(customerId, amount, userId, notes, reason, transactionDate);
     }
   },
   {
@@ -89,6 +89,30 @@ const handlers = [
       const userId = getUserIdFromEvent(event);
       requirePermission(userId, 'khata.adjust');
       return khataService.updateTransaction(id, data, userId);
+    }
+  },
+  {
+    channel: 'khata:undo',
+    handler: async (event, { customerId } = {}) => {
+      const userId = getUserIdFromEvent(event);
+      requirePermission(userId, 'khata.adjust');
+      return khataService.undo(customerId, userId);
+    }
+  },
+  {
+    channel: 'khata:redo',
+    handler: async (event, { customerId } = {}) => {
+      const userId = getUserIdFromEvent(event);
+      requirePermission(userId, 'khata.adjust');
+      return khataService.redo(customerId, userId);
+    }
+  },
+  {
+    channel: 'khata:getUndoRedoStatus',
+    handler: async (event, { customerId } = {}) => {
+      const userId = getUserIdFromEvent(event);
+      requirePermission(userId, 'khata.view');
+      return khataService.getUndoRedoStatus(customerId);
     }
   }
 ];

@@ -26,7 +26,8 @@ const VAULT_SIG_FILE = '.vault_sig';
 const VAULT_DB_FILE = 'jwellers_edith.db';
 const VAULT_SYNC_HISTORY_FILE = 'sync_history.json';
 const VAULT_MAGIC = 'EDITH_VAULT_V1';
-const SECRET_SALT = 'edith_hw_vault_2026_offline_security_token';
+const LEGACY_SECRET_SALT = 'edith_hw_vault_2026_offline_security_token';
+const SECRET_SALT = process.env.JE_VAULT_SECRET || LEGACY_SECRET_SALT;
 const MIN_VAULT_FREE_BYTES = 5 * 1024 * 1024; // 5 MB safety buffer
 
 function normalizeDriveRoot(driveLetter) {
@@ -63,13 +64,14 @@ class UsbVaultService extends EventEmitter {
   /**
    * Generates cryptographic HMAC signature for vault authenticity
    */
-  generateSignature(vaultId, createdAt) {
-    const data = `${VAULT_MAGIC}:${vaultId}:${createdAt}:${SECRET_SALT}`;
-    return crypto.createHmac('sha256', SECRET_SALT).update(data).digest('hex');
+  generateSignature(vaultId, createdAt, secret = SECRET_SALT) {
+    const data = `${VAULT_MAGIC}:${vaultId}:${createdAt}:${secret}`;
+    return crypto.createHmac('sha256', secret).update(data).digest('hex');
   }
 
   /**
-   * Verifies the authenticity of a .vault_sig payload safely (no timingSafeEqual length throw)
+   * Verifies the authenticity of a .vault_sig payload safely (no timingSafeEqual length throw).
+   * Supports custom JE_VAULT_SECRET env override while remaining backward-compatible with legacy signatures.
    */
   verifySignature(sigData) {
     if (
@@ -81,12 +83,17 @@ class UsbVaultService extends EventEmitter {
     ) {
       return false;
     }
+    const secrets = SECRET_SALT !== LEGACY_SECRET_SALT ? [SECRET_SALT, LEGACY_SECRET_SALT] : [SECRET_SALT];
     try {
-      const expected = this.generateSignature(sigData.vaultId, sigData.createdAt);
       const a = Buffer.from(sigData.signature, 'hex');
-      const b = Buffer.from(expected, 'hex');
-      if (a.length !== b.length) return false;
-      return crypto.timingSafeEqual(a, b);
+      for (const secret of secrets) {
+        const expected = this.generateSignature(sigData.vaultId, sigData.createdAt, secret);
+        const b = Buffer.from(expected, 'hex');
+        if (a.length === b.length && crypto.timingSafeEqual(a, b)) {
+          return true;
+        }
+      }
+      return false;
     } catch (_) {
       return false;
     }

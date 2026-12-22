@@ -154,10 +154,28 @@ class AuthService {
       throw AppError.validation('New password must be different from current password');
     }
 
+    const db = getDb();
+    const roleRow = db.prepare('SELECT name FROM roles WHERE id = ?').get(user.role_id);
+    const prevHash = user.password_hash;
     const hash = hashPassword(newPassword);
+
     userRepository.updatePassword(userId, hash);
-    audit.log(userId, 'PASSWORD_CHANGED', 'user', userId, 'Password changed');
-    return { changed: true };
+
+    // If owner changes password on an AES-256-GCM encrypted vault, re-key encryption to stay in sync
+    let reEncrypted = false;
+    if (roleRow && roleRow.name === 'owner' && db.isEncrypted && typeof db.enableEncryption === 'function') {
+      try {
+        db.enableEncryption(newPassword);
+        reEncrypted = true;
+      } catch (encErr) {
+        // Roll back login hash if re-encryption fails so passwords never drift out of sync
+        try { userRepository.updatePassword(userId, prevHash); } catch (_) {}
+        throw AppError.internal('Password change aborted: could not re-encrypt storage drive (' + encErr.message + ')');
+      }
+    }
+
+    audit.log(userId, 'PASSWORD_CHANGED', 'user', userId, reEncrypted ? 'Password changed and storage re-encrypted' : 'Password changed');
+    return { changed: true, reEncrypted };
   }
 }
 

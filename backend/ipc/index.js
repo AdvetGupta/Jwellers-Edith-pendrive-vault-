@@ -13,7 +13,7 @@ const DECOY_BLOCKED_WRITE_CHANNELS = new Set([
   'girvi:create', 'girvi:update', 'girvi:delete', 'girvi:permanentDelete', 'girvi:recordPayment', 'girvi:deletePayment',
   'girvi:importExcel', 'girvi:undoLastImport', 'girvi:redoLastImport',
   'settings:update', 'settings:completeSetup', 'settings:updateAppSettings',
-  'khata:recordOpeningBalance', 'khata:recordDeposit', 'khata:reduceDeposit', 'khata:adjust', 'khata:deleteTransaction', 'khata:updateTransaction',
+  'khata:recordOpeningBalance', 'khata:recordDeposit', 'khata:reduceDeposit', 'khata:adjust', 'khata:deleteTransaction', 'khata:updateTransaction', 'khata:undo', 'khata:redo',
   'backup:create', 'backup:restore', 'backup:update', 'backup:delete',
   'permission:setUserPermission',
   'product:create', 'product:update', 'product:delete',

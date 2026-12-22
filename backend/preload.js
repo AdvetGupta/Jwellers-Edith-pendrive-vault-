@@ -68,6 +68,9 @@ const ALLOWED_CHANNELS = [
   'khata:adjust',
   'khata:deleteTransaction',
   'khata:updateTransaction',
+  'khata:undo',
+  'khata:redo',
+  'khata:getUndoRedoStatus',
 
   'backup:create',
   'backup:verify',
@@ -142,6 +145,7 @@ const ALLOWED_CHANNELS = [
 
   // Updater Channels
   'updater:check',
+  'updater:downloadAndInstall',
   'updater:openRelease',
   'updater:getVersion'
 ];
@@ -150,7 +154,8 @@ const ALLOWED_EVENTS = [
   'vault:statusChange',
   'vault:connected',
   'vault:needsPassword',
-  'vault:disconnected'
+  'vault:disconnected',
+  'updater:progress'
 ];
 
 function validateChannel(channel) {

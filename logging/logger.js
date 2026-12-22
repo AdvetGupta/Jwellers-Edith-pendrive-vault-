@@ -32,7 +32,15 @@ function init(options = {}) {
         fs.mkdirSync(logDir, { recursive: true });
       }
       const logFile = path.join(logDir, `vault_${new Date().toISOString().slice(0, 10)}.log`);
-      logStream = fs.createWriteStream(logFile, { flags: 'a' });
+      const stream = fs.createWriteStream(logFile, { flags: 'a' });
+      stream.on('error', (err) => {
+        if (logStream === stream) {
+          logStream = null;
+        }
+        try { stream.destroy(); } catch (_) {}
+        console.warn('[Logger] Disk stream error (falling back to memory-only):', err.message);
+      });
+      logStream = stream;
     } catch (err) {
       console.warn('[Logger] Could not initialize disk stream, falling back to memory-only:', err.message);
       logStream = null;
@@ -44,10 +52,11 @@ function init(options = {}) {
 
 function closeStreamOnly() {
   if (logStream) {
-    try {
-      logStream.end();
-    } catch (_) {}
+    const s = logStream;
     logStream = null;
+    try {
+      s.end();
+    } catch (_) {}
   }
 }
 

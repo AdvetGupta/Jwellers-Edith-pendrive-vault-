@@ -11,6 +11,7 @@ const {
 } = require('../utils/safe_fs');
 const {
   isEncryptedFile,
+  decryptBuffer,
   isValidVaultPayloadFile
 } = require('../security/vault_crypto');
 
@@ -262,7 +263,7 @@ class BackupManager {
    * without touching global connection state.
    */
   static createFileSafetyBackup(dbFilePath, targetBackupsDir, label = 'pre_op') {
-    if (!dbFilePath || !fs.existsSync(dbFilePath) || !isValidSqliteHeader(dbFilePath)) {
+    if (!dbFilePath || !fs.existsSync(dbFilePath) || !isValidVaultPayloadFile(dbFilePath)) {
       return null;
     }
     const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
@@ -271,7 +272,8 @@ class BackupManager {
     fs.mkdirSync(folder, { recursive: true });
     const destPath = path.join(folder, path.basename(dbFilePath));
     const buf = fs.readFileSync(dbFilePath);
-    const res = atomicWriteBufferSync(destPath, buf, { verifyFile: isValidSqliteHeader });
+    const res = atomicWriteBufferSync(destPath, buf, { verifyFile: isValidVaultPayloadFile });
+    const encrypted = isEncryptedFile(destPath);
     const manifest = {
       manifestVersion: 1,
       createdAt: new Date().toISOString(),
@@ -279,10 +281,11 @@ class BackupManager {
       fileName: path.basename(dbFilePath),
       fileSize: res.size,
       sha256: res.sha256,
-      integrityCheck: 'header_ok'
+      encrypted,
+      integrityCheck: encrypted ? 'encrypted_header_ok' : 'header_ok'
     };
     atomicWriteJsonSync(path.join(folder, MANIFEST_FILE), manifest, { minFreeBytes: 64 * 1024 });
-    return { path: destPath, folderPath: folder, sha256: res.sha256, manifest };
+    return { path: destPath, folderPath: folder, sha256: res.sha256, encrypted, manifest };
   }
 
   rotateBackups(backupDir, maxBackups = DEFAULT_MAX_BACKUPS) {
@@ -388,19 +391,23 @@ class BackupManager {
   }
 
   /**
-   * Full async backup verification including SQLite PRAGMA integrity_check (for plaintext SQLite backups).
+   * Full async backup verification including SQLite PRAGMA integrity_check.
+   * Pass `password` to decrypt & run full PRAGMA integrity_check inside encrypted backups.
    */
-  async verifyBackupAsync(backupPath) {
+  async verifyBackupAsync(backupPath, password = null) {
     const basic = this.verifyBackup(backupPath);
     if (!basic.valid) return basic;
-    if (basic.encrypted) {
+    if (basic.encrypted && !password) {
       return { ...basic, integrityCheck: 'encrypted_header_and_hash_ok' };
     }
 
     let tempDb = null;
     try {
       const SQL = await initSqlJs();
-      const buffer = fs.readFileSync(backupPath);
+      let buffer = fs.readFileSync(backupPath);
+      if (basic.encrypted) {
+        buffer = decryptBuffer(buffer, password);
+      }
       tempDb = new SQL.Database(buffer);
       const stmt = tempDb.prepare('PRAGMA integrity_check');
       const rows = [];

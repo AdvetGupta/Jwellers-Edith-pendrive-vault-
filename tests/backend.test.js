@@ -1305,7 +1305,7 @@ async function runTests() {
     assert(payment.id > 0, 'Payment created with ID');
     assertEqual(payment.amount, 5000, 'Payment amount correct');
     assertEqual(payment.payment_method, 'cash', 'Payment method correct');
-    assertEqual(payment.type, 'bill_payment', 'Payment type default');
+    assertEqual(payment.type, 'khata_payment', 'Payment type default for unlinked payment');
 
     global._testPaymentId = payment.id;
   });

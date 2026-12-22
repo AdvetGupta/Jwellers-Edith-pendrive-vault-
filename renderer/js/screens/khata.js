@@ -14,6 +14,10 @@ const KHATA_SCREEN = {
   _filterDateTo: '',
   _filterPlace: '',
   _filterType: '',
+  _undoStatus: { canUndo: false, canRedo: false, undoCount: 0, redoCount: 0, lastUndoLabel: null, lastRedoLabel: null },
+  _onShareDocClick: null,
+  _onKeyDown: null,
+  _onCustomerChanged: null,
 
   render() {
     return `
@@ -29,13 +33,93 @@ const KHATA_SCREEN = {
   async init() {
     try {
       await this._reloadCustomersList();
+      if (this._selectedCustomer) {
+        await this._loadUndoRedoStatus();
+      }
       this._renderMainView();
 
-      window.removeEventListener('customer-changed', this._onCustomerChanged);
-      this._onCustomerChanged = () => this._reloadCustomersList().then(() => this._renderMainView()).catch(() => {});
+      if (this._onCustomerChanged) {
+        window.removeEventListener('customer-changed', this._onCustomerChanged);
+      }
+      this._onCustomerChanged = () => {
+        if (!document.getElementById('khata-content')) return;
+        this._reloadCustomersList().then(() => this._renderMainView()).catch(() => {});
+      };
       window.addEventListener('customer-changed', this._onCustomerChanged);
+
+      if (this._onKeyDown) {
+        document.removeEventListener('keydown', this._onKeyDown);
+      }
+      this._onKeyDown = (e) => {
+        if (!document.getElementById('khata-content') || !this._selectedCustomer) return;
+        const tag = (e.target && e.target.tagName) ? e.target.tagName.toLowerCase() : '';
+        if (tag === 'input' || tag === 'textarea' || tag === 'select' || (e.target && e.target.isContentEditable)) return;
+        if (document.querySelector('#khata-modal-container .modal-overlay')) return;
+        if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z' && !e.shiftKey) {
+          if (this._undoStatus && this._undoStatus.canUndo) {
+            e.preventDefault();
+            this._undo();
+          }
+        } else if ((e.ctrlKey || e.metaKey) && (e.key.toLowerCase() === 'y' || (e.key.toLowerCase() === 'z' && e.shiftKey))) {
+          if (this._undoStatus && this._undoStatus.canRedo) {
+            e.preventDefault();
+            this._redo();
+          }
+        }
+      };
+      document.addEventListener('keydown', this._onKeyDown);
     } catch (err) {
       document.getElementById('khata-content').innerHTML = `<div class="alert alert-error">Failed to load: ${this._escape(err.message)}</div>`;
+    }
+  },
+
+  async _loadUndoRedoStatus() {
+    if (!this._selectedCustomer) {
+      this._undoStatus = { canUndo: false, canRedo: false, undoCount: 0, redoCount: 0, lastUndoLabel: null, lastRedoLabel: null };
+      return;
+    }
+    try {
+      this._undoStatus = await API.invoke('khata:getUndoRedoStatus', { customerId: this._selectedCustomer.id }) || {
+        canUndo: false, canRedo: false, undoCount: 0, redoCount: 0, lastUndoLabel: null, lastRedoLabel: null
+      };
+    } catch {
+      this._undoStatus = { canUndo: false, canRedo: false, undoCount: 0, redoCount: 0, lastUndoLabel: null, lastRedoLabel: null };
+    }
+  },
+
+  async _undo() {
+    if (!this._selectedCustomer) return;
+    try {
+      const res = await API.invoke('khata:undo', { customerId: this._selectedCustomer.id });
+      this._showToast(`Undone: ${res.label || 'last action'}`, 'info');
+      await Promise.all([
+        this._reloadCustomersList(),
+        this._loadCustomerSummary(this._selectedCustomer.id),
+        this._loadCustomerTransactions(),
+        this._loadUndoRedoStatus()
+      ]);
+      this._renderMainView();
+      window.dispatchEvent(new CustomEvent('customer-changed'));
+    } catch (err) {
+      this._showToast('Undo failed: ' + err.message, 'error');
+    }
+  },
+
+  async _redo() {
+    if (!this._selectedCustomer) return;
+    try {
+      const res = await API.invoke('khata:redo', { customerId: this._selectedCustomer.id });
+      this._showToast(`Redone: ${res.label || 'action'}`, 'success');
+      await Promise.all([
+        this._reloadCustomersList(),
+        this._loadCustomerSummary(this._selectedCustomer.id),
+        this._loadCustomerTransactions(),
+        this._loadUndoRedoStatus()
+      ]);
+      this._renderMainView();
+      window.dispatchEvent(new CustomEvent('customer-changed'));
+    } catch (err) {
+      this._showToast('Redo failed: ' + err.message, 'error');
     }
   },
 
@@ -150,9 +234,13 @@ const KHATA_SCREEN = {
 
   _renderCustomerList() {
     if (this._customers.length === 0) {
-      return '<div class="khata-no-customers">No customers with dues</div>';
+      const emptyMsg = this._customerFilterMode === 'dues' ? 'No customers with dues' : 'No customers found';
+      return `<div class="khata-no-customers">${emptyMsg}</div>`;
     }
-    return this._customers.map(c => `
+    return this._customers.map(c => {
+      const bal = Number(c.balance || 0);
+      const balColor = bal > 0 ? '' : (bal < 0 ? 'style="white-space:nowrap;color:#27ae60;"' : 'style="white-space:nowrap;"');
+      return `
       <div class="khata-customer-item ${this._selectedCustomer && this._selectedCustomer.id === c.customer_id ? 'active' : ''}"
            data-cid="${c.customer_id}" data-name="${this._escape(c.customer_name)}" data-phone="${this._escape(c.phone1 || '')}" data-relation="${this._escape(c.relation || '')}" data-city="${this._escape(c.city || '')}" data-address="${this._escape(c.address || '')}">
         <div style="flex:1;min-width:0;padding-right:8px;">
@@ -162,9 +250,10 @@ const KHATA_SCREEN = {
             ${c.city ? `<span>📍 ${this._escape(c.city)}</span>` : ''}
           </div>
         </div>
-        <div class="khata-customer-item-balance ${c.balance > 0 ? 'due' : ''}" style="white-space:nowrap;">₹${(c.balance || 0).toFixed(2)}</div>
+        <div class="khata-customer-item-balance ${bal > 0 ? 'due' : ''}" ${balColor || 'style="white-space:nowrap;"'}>₹${bal.toFixed(2)}${bal < 0 ? ' Cr' : ''}</div>
       </div>
-    `).join('');
+    `;
+    }).join('');
   },
 
   _renderSelectPrompt() {
@@ -181,6 +270,7 @@ const KHATA_SCREEN = {
     const c = this._selectedCustomer;
     const s = this._customerSummary;
     const pendingDues = s ? (s.pending_dues !== undefined ? s.pending_dues : Math.max(0, s.khata_balance || 0)) : Math.max(0, c.balance || 0);
+    const creditBalance = s ? (s.credit_balance || 0) : Math.max(0, -(c.balance || 0));
     const advanceDeposit = s ? (s.advance_deposit || 0) : 0;
     const openingDues = s ? (s.opening_dues || 0) : 0;
     const receivedDues = s ? (s.received_dues || 0) : 0;
@@ -189,6 +279,8 @@ const KHATA_SCREEN = {
     const city = (s && s.city) || c.city || '';
     const address = (s && s.address) || c.address || '';
     const phone = (s && s.phone1) || c.phone1 || '';
+    const canAdjust = APP_STATE.hasPermission('khata.adjust');
+    const uStatus = this._undoStatus || {};
 
     return `
       <div class="khata-customer-header">
@@ -218,6 +310,12 @@ const KHATA_SCREEN = {
               <div class="khata-balance-label" style="font-size:11px;font-weight:700;">PENDING DUES (बाकी)</div>
               <div class="khata-balance-value" style="font-size:20px;font-weight:800;">₹${Number(pendingDues).toLocaleString('en-IN', {minimumFractionDigits: 2, maximumFractionDigits: 2})}</div>
             </div>
+            ${creditBalance > 0 && pendingDues === 0 ? `
+              <div class="khata-customer-balance" id="khata-credit-box" style="text-align:right;background:rgba(39,174,96,0.1);border:1px solid #27ae60;border-radius:var(--radius);padding:6px 12px;">
+                <div style="font-size:11px;font-weight:700;color:#27ae60;">CREDIT BALANCE (जमा शेष)</div>
+                <div style="font-size:20px;font-weight:800;color:#27ae60;">₹${Number(creditBalance).toLocaleString('en-IN', {minimumFractionDigits: 2, maximumFractionDigits: 2})}</div>
+              </div>
+            ` : ''}
             ${advanceDeposit > 0 ? `
               <div class="khata-customer-balance" id="khata-deposit-box" style="text-align:right;background:rgba(39,174,96,0.1);border:1px solid #27ae60;border-radius:var(--radius);padding:6px 12px;">
                 <div style="font-size:11px;font-weight:700;color:#27ae60;">ADVANCE DEPOSIT (अमानत)</div>
@@ -231,7 +329,8 @@ const KHATA_SCREEN = {
           <div class="khata-customer-actions" id="khata-customer-actions-bar">
             <button class="btn btn-primary" id="khata-receive-payment-btn">Receive Payment</button>
             ${pendingDues > 0 && (c.phone1 || c.phone2) ? `<button class="btn btn-sm btn-success" id="khata-direct-wa-btn" style="background:#25D366;border-color:#25D366;color:#fff;font-weight:600;padding:6px 12px;font-size:12px;white-space:nowrap;" title="Send WhatsApp Dues Reminder">📲 WhatsApp</button>` : ''}
-            ${APP_STATE.hasPermission('khata.adjust') ? '<button class="btn btn-secondary" id="khata-deposit-btn">Record Deposit</button>' : ''}
+            ${canAdjust ? '<button class="btn btn-secondary" id="khata-deposit-btn">Record Deposit</button>' : ''}
+            ${canAdjust ? '<button class="btn btn-sm btn-secondary" id="khata-adjust-btn" title="Add manual debit or credit adjustment">Adjust</button>' : ''}
             <button class="btn btn-secondary" id="khata-create-bill-btn">+ Bill</button>
             <button class="btn btn-sm btn-secondary" id="khata-export-btn">Export</button>
             ${c.phone1 || c.phone2 ? `<div style="position:relative;display:inline-block">
@@ -242,7 +341,9 @@ const KHATA_SCREEN = {
                 <button class="dropdown-item" data-type="whatsapp" data-msg="invoice">WhatsApp Invoice</button>
               </div>
             </div>` : ''}
-            ${APP_STATE.hasPermission('khata.adjust') ? '<button class="btn btn-sm btn-secondary" id="khata-opening-balance-btn">Opening</button>' : ''}
+            ${canAdjust ? '<button class="btn btn-sm btn-secondary" id="khata-opening-balance-btn">Opening</button>' : ''}
+            ${canAdjust ? `<button class="btn btn-sm btn-outline" id="khata-undo-btn" ${uStatus.canUndo ? '' : 'disabled'} title="${this._escape(uStatus.lastUndoLabel ? 'Undo: ' + uStatus.lastUndoLabel + ' (Ctrl+Z)' : 'Nothing to undo')}">↩ Undo${uStatus.undoCount > 0 ? ' (' + uStatus.undoCount + ')' : ''}</button>` : ''}
+            ${canAdjust ? `<button class="btn btn-sm btn-outline" id="khata-redo-btn" ${uStatus.canRedo ? '' : 'disabled'} title="${this._escape(uStatus.lastRedoLabel ? 'Redo: ' + uStatus.lastRedoLabel + ' (Ctrl+Y)' : 'Nothing to redo')}">↪ Redo${uStatus.redoCount > 0 ? ' (' + uStatus.redoCount + ')' : ''}</button>` : ''}
           </div>
           <button class="khata-slide-arrow" id="khata-slide-right-btn" title="Slide Right" type="button">▶</button>
         </div>
@@ -258,6 +359,7 @@ const KHATA_SCREEN = {
             <option value="bill" ${this._filterType === 'bill' ? 'selected' : ''}>Bill</option>
             <option value="payment" ${this._filterType === 'payment' ? 'selected' : ''}>Payment</option>
             <option value="deposit" ${this._filterType === 'deposit' ? 'selected' : ''}>Deposit</option>
+            <option value="refund" ${this._filterType === 'refund' ? 'selected' : ''}>Refund / Reduce</option>
             <option value="opening_balance" ${this._filterType === 'opening_balance' ? 'selected' : ''}>Opening</option>
             <option value="adjustment_debit" ${this._filterType === 'adjustment_debit' ? 'selected' : ''}>Adjustment Dr</option>
             <option value="adjustment_credit" ${this._filterType === 'adjustment_credit' ? 'selected' : ''}>Adjustment Cr</option>
@@ -295,16 +397,18 @@ const KHATA_SCREEN = {
     if (!this._selectedCustomer) return;
     await Promise.all([
       this._loadCustomerTransactions(),
-      this._loadCustomerSummary(this._selectedCustomer.id)
+      this._loadCustomerSummary(this._selectedCustomer.id),
+      this._loadUndoRedoStatus()
     ]);
     this._renderTransactions();
     this._renderPagination();
-    const balanceVal = document.querySelector('.khata-balance-value');
+    const balanceVal = document.querySelector('#khata-pending-dues-box .khata-balance-value');
     if (balanceVal && this._customerSummary) {
       const s = this._customerSummary;
       const pDues = s.pending_dues !== undefined ? s.pending_dues : Math.max(0, s.khata_balance || 0);
       balanceVal.textContent = '₹' + Number(pDues).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
       balanceVal.closest('.khata-customer-balance')?.classList.toggle('due', pDues > 0);
+      balanceVal.closest('.khata-customer-balance')?.classList.toggle('clear', pDues <= 0);
 
       const depVal = document.getElementById('khata-deposit-value');
       const depBox = document.getElementById('khata-deposit-box');
@@ -315,6 +419,19 @@ const KHATA_SCREEN = {
       if (depBox) {
         depBox.style.display = advDeposit > 0 ? 'block' : 'none';
       }
+    }
+    const uBtn = document.getElementById('khata-undo-btn');
+    const rBtn = document.getElementById('khata-redo-btn');
+    const u = this._undoStatus || {};
+    if (uBtn) {
+      uBtn.disabled = !u.canUndo;
+      uBtn.title = u.lastUndoLabel ? `Undo: ${u.lastUndoLabel} (Ctrl+Z)` : 'Nothing to undo';
+      uBtn.textContent = `↩ Undo${u.undoCount > 0 ? ' (' + u.undoCount + ')' : ''}`;
+    }
+    if (rBtn) {
+      rBtn.disabled = !u.canRedo;
+      rBtn.title = u.lastRedoLabel ? `Redo: ${u.lastRedoLabel} (Ctrl+Y)` : 'Nothing to redo';
+      rBtn.textContent = `↪ Redo${u.redoCount > 0 ? ' (' + u.redoCount + ')' : ''}`;
     }
   },
 
@@ -327,26 +444,31 @@ const KHATA_SCREEN = {
       return;
     }
 
+    const hasAdjustPerm = APP_STATE.hasPermission('khata.adjust');
     tbody.innerHTML = this._transactions.map(t => {
       const date = t.transaction_date ? new Date(t.transaction_date + 'T00:00:00').toLocaleDateString('en-IN') : '';
       const typeLabel = this._transactionTypeLabel(t.transaction_type);
-      const ref = t.bill_id ? `<a href="javascript:void(0)" class="khata-bill-link" data-txn-id="${t.id}" data-bill-id="${t.bill_id}">Bill #${t.bill_id}</a>` : (t.payment_id ? `Payment #${t.payment_id}` : '-');
+      const billLabel = t.invoice_number ? this._escape(t.invoice_number) : `Bill #${t.bill_id}`;
+      const ref = t.bill_id ? `<a href="javascript:void(0)" class="khata-bill-link" data-txn-id="${t.id}" data-bill-id="${t.bill_id}">${billLabel}</a>` : (t.payment_id ? `Payment #${t.payment_id}` : '-');
       const isSource = t.data_source === 'migrated';
-      const canEdit = t.transaction_type === 'payment' || t.transaction_type === 'deposit' || t.transaction_type === 'refund' || t.transaction_type === 'adjustment_debit' || t.transaction_type === 'adjustment_credit' || t.transaction_type === 'opening_balance';
-      const canDelete = t.transaction_type === 'payment' || t.transaction_type === 'deposit' || t.transaction_type === 'refund' || t.transaction_type === 'adjustment_debit' || t.transaction_type === 'adjustment_credit' || t.transaction_type === 'opening_balance' || t.transaction_type === 'bill';
+      const isEditableType = t.transaction_type === 'payment' || t.transaction_type === 'deposit' || t.transaction_type === 'refund' || t.transaction_type === 'adjustment_debit' || t.transaction_type === 'adjustment_credit' || t.transaction_type === 'opening_balance';
+      const canEdit = hasAdjustPerm && isEditableType;
+      const canDelete = hasAdjustPerm && (isEditableType || t.transaction_type === 'bill');
       const actions = t.bill_id ? `
         <div class="cell-actions">
           ${canDelete ? `<button class="btn btn-sm btn-danger khata-delete-txn" data-txn-id="${t.id}" data-type="${t.transaction_type}">×</button>` : ''}
+          ${canEdit && t.transaction_type === 'payment' ? `<button class="btn btn-sm btn-secondary khata-edit-txn" data-txn-id="${t.id}" data-type="${t.transaction_type}">Edit</button>` : ''}
           <button class="btn btn-sm btn-secondary khata-view-bill" data-txn-id="${t.id}" data-bill-id="${t.bill_id}">View</button>
           <button class="btn btn-sm btn-secondary khata-print-bill" data-bill-id="${t.bill_id}">Print</button>
         </div>
-      ` : (canEdit ? `
+      ` : (isEditableType ? `
         <div class="cell-actions">
           <button class="btn btn-sm btn-secondary khata-print-txn" data-txn-id="${t.id}" data-type="${t.transaction_type}">Print</button>
-          <button class="btn btn-sm btn-secondary khata-edit-txn" data-txn-id="${t.id}" data-type="${t.transaction_type}">Edit</button>
+          ${canEdit ? `<button class="btn btn-sm btn-secondary khata-edit-txn" data-txn-id="${t.id}" data-type="${t.transaction_type}">Edit</button>` : ''}
           ${canDelete ? `<button class="btn btn-sm btn-danger khata-delete-txn" data-txn-id="${t.id}" data-type="${t.transaction_type}">×</button>` : ''}
         </div>
       ` : '');
+      const bal = Number(t.balance || 0);
       return `
         <tr class="${isSource ? 'row-migrated' : ''}">
           <td class="text-muted">${date}</td>
@@ -354,8 +476,8 @@ const KHATA_SCREEN = {
           <td>${ref}</td>
           <td class="khata-amt khata-debit">${t.debit > 0 ? '₹' + Number(t.debit).toLocaleString('en-IN', { minimumFractionDigits: 2 }) : ''}</td>
           <td class="khata-amt khata-credit">${t.credit > 0 ? '₹' + Number(t.credit).toLocaleString('en-IN', { minimumFractionDigits: 2 }) : ''}</td>
-          <td class="khata-amt khata-bal">₹${Number(t.balance).toLocaleString('en-IN', { minimumFractionDigits: 2 })}</td>
-          <td class="text-muted">${this._escape(t.payment_method || '')}</td>
+          <td class="khata-amt khata-bal" ${bal < 0 ? 'style="color:#27ae60;"' : ''}>₹${bal.toLocaleString('en-IN', { minimumFractionDigits: 2 })}${bal < 0 ? ' Cr' : ''}</td>
+          <td class="text-muted">${this._escape((t.payment_method || '').toUpperCase())}</td>
           <td class="text-muted khata-notes">${this._escape(t.notes || '')}</td>
           <td>${actions}</td>
         </tr>
@@ -363,13 +485,13 @@ const KHATA_SCREEN = {
     }).join('');
     tbody.querySelectorAll('.khata-view-bill, .khata-bill-link').forEach(el => {
       el.addEventListener('click', (e) => {
-        const billId = parseInt(e.target.dataset.billId);
+        const billId = parseInt(e.currentTarget.dataset.billId, 10);
         if (billId) this._showBillDetail(billId);
       });
     });
     tbody.querySelectorAll('.khata-print-bill').forEach(el => {
       el.addEventListener('click', async (e) => {
-        const billId = parseInt(e.target.dataset.billId);
+        const billId = parseInt(e.currentTarget.dataset.billId, 10);
         if (billId) {
           try {
             const bill = await API.invoke('bill:getById', { id: billId });
@@ -386,8 +508,8 @@ const KHATA_SCREEN = {
     });
     tbody.querySelectorAll('.khata-print-txn').forEach(el => {
       el.addEventListener('click', (e) => {
-        const txnId = parseInt(e.target.dataset.txnId);
-        const type = e.target.dataset.type;
+        const txnId = parseInt(e.currentTarget.dataset.txnId, 10);
+        const type = e.currentTarget.dataset.type;
         const txn = this._transactions.find(t => t.id === txnId);
         if (!txn) return;
         if (type === 'payment') {
@@ -396,10 +518,12 @@ const KHATA_SCREEN = {
             amount: txn.credit || 0,
             payment_method: txn.payment_method || 'cash',
             payment_date: txn.transaction_date || new Date().toISOString().split('T')[0],
+            reference_number: txn.reference_number || undefined,
             notes: txn.notes || undefined,
             customerName: c.name,
             newBalance: txn.balance,
-            billInvoice: txn.bill_id ? 'Bill #' + txn.bill_id : undefined
+            bill_id: txn.bill_id || undefined,
+            billInvoice: txn.invoice_number || (txn.bill_id ? 'Bill #' + txn.bill_id : undefined)
           });
         } else if (type === 'deposit' || type === 'refund') {
           this._printDepositReceipt({
@@ -410,20 +534,28 @@ const KHATA_SCREEN = {
             customerName: (this._selectedCustomer || {}).name,
             newBalance: txn.balance
           });
+        } else {
+          this._printPaymentReceipt({
+            amount: txn.debit > 0 ? txn.debit : (txn.credit || 0),
+            payment_method: this._transactionTypeLabel(type),
+            payment_date: txn.transaction_date || new Date().toISOString().split('T')[0],
+            notes: txn.notes || undefined,
+            customerName: (this._selectedCustomer || {}).name,
+            newBalance: txn.balance
+          });
         }
       });
     });
     tbody.querySelectorAll('.khata-edit-txn').forEach(el => {
       el.addEventListener('click', (e) => {
-        const txnId = parseInt(e.target.dataset.txnId);
-        const type = e.target.dataset.type;
+        const txnId = parseInt(e.currentTarget.dataset.txnId, 10);
         const txn = this._transactions.find(t => t.id === txnId);
         if (txn) this._showEditTransactionModal(txn);
       });
     });
     tbody.querySelectorAll('.khata-delete-txn').forEach(el => {
       el.addEventListener('click', (e) => {
-        const txnId = parseInt(e.target.dataset.txnId);
+        const txnId = parseInt(e.currentTarget.dataset.txnId, 10);
         const txn = this._transactions.find(t => t.id === txnId);
         if (txn) this._confirmDeleteTransaction(txn);
       });
@@ -520,7 +652,7 @@ const KHATA_SCREEN = {
     `;
     document.getElementById('bill-detail-close').addEventListener('click', () => container.innerHTML = '');
     document.getElementById('bill-detail-close-btn').addEventListener('click', () => container.innerHTML = '');
-    container.addEventListener('click', e => { if (e.target.id === 'bill-detail-modal') container.innerHTML = ''; });
+    document.getElementById('bill-detail-modal')?.addEventListener('click', e => { if (e.target.id === 'bill-detail-modal') container.innerHTML = ''; });
     document.getElementById('bill-detail-print-btn').addEventListener('click', () => this._printBillPreview(bill));
     
     document.getElementById('bill-detail-send-customer-btn')?.addEventListener('click', async () => {
@@ -534,6 +666,7 @@ const KHATA_SCREEN = {
     });
 
     document.getElementById('bill-detail-send-owner-btn')?.addEventListener('click', async () => {
+      let url = '';
       try {
         const settings = await API.invoke('settings:get').catch(() => ({}));
         const ownerPhone = settings.phone || '';
@@ -545,16 +678,18 @@ const KHATA_SCREEN = {
         const msg = `Store Notification: Bill ${bill.invoice_number} created for ${customerName}. Total: ₹${(bill.grand_total || 0).toFixed(2)}. Paid: ₹${(bill.paid_amount || 0).toFixed(2)}. Balance: ₹${(bill.balance_amount || 0).toFixed(2)}.`;
         
         const cleaned = ownerPhone.replace(/[\s\-()]/g, '').replace(/^\+/, '');
-        const url = `https://wa.me/${cleaned}?text=${encodeURIComponent(msg)}`;
+        url = `https://wa.me/${cleaned}?text=${encodeURIComponent(msg)}`;
         await API.invoke('utils:openExternal', { url });
         this._showToast('WhatsApp opened to Send to Owner', 'success');
       } catch (err) {
-        try {
-          window.open(url, '_blank');
-          this._showToast('WhatsApp opened to Send to Owner', 'success');
-        } catch (e2) {
-          this._showToast('Failed to send to owner: ' + err.message, 'error');
+        if (url) {
+          try {
+            window.open(url, '_blank');
+            this._showToast('WhatsApp opened to Send to Owner', 'success');
+            return;
+          } catch (_) {}
         }
+        this._showToast('Failed to send to owner: ' + err.message, 'error');
       }
     });
   },
@@ -575,9 +710,10 @@ const KHATA_SCREEN = {
     }));
     const halfGst = bill.bill_type === 'gst' ? (bill.cgst_rate || 1.5).toFixed(2) : '0.00';
     const w = window.open('', '_blank', 'width=900,height=700');
+    if (!w) { this._showToast('Popup blocked. Please allow popups to print.', 'error'); return; }
     w.document.write(`
       <!DOCTYPE html><html><head>
-      <title>Invoice - ${bill.invoice_number}</title>
+      <title>Invoice - ${this._escape(bill.invoice_number)}</title>
       <style>
         body { font-family: 'Segoe UI', Arial, sans-serif; margin: 0; padding: 20px; color: #333; }
         .invoice { max-width: 800px; margin: 0 auto; }
@@ -601,9 +737,9 @@ const KHATA_SCREEN = {
       </style></head><body>
       <div class="invoice">
         <div class="header">
-          <h1>${settings.shop_name || 'Jwellers Edith'}</h1>
-          <div class="sub">${settings.address || ''}${settings.city ? ', ' + settings.city : ''}${settings.phone ? ' | Ph: ' + settings.phone : ''}</div>
-          <div class="sub">${settings.gst_number ? 'GST: ' + settings.gst_number : ''}</div>
+          <h1>${this._escape(settings.shop_name || 'Jwellers Edith')}</h1>
+          <div class="sub">${this._escape(settings.address || '')}${settings.city ? ', ' + this._escape(settings.city) : ''}${settings.phone ? ' | Ph: ' + this._escape(settings.phone) : ''}</div>
+          <div class="sub">${settings.gst_number ? 'GST: ' + this._escape(settings.gst_number) : ''}</div>
         </div>
         <div class="info-row">
           <div class="info-box">
@@ -613,9 +749,9 @@ const KHATA_SCREEN = {
           </div>
           <div class="info-box" style="text-align:right">
             <h3>Invoice</h3>
-            <p><strong>${bill.invoice_number}</strong></p>
-            <p>Date: ${bill.bill_date || ''}</p>
-            <p>Type: ${(bill.bill_type || '').toUpperCase()}</p>
+            <p><strong>${this._escape(bill.invoice_number)}</strong></p>
+            <p>Date: ${this._escape(bill.bill_date || '')}</p>
+            <p>Type: ${this._escape((bill.bill_type || '').toUpperCase())}</p>
           </div>
         </div>
         <table>
@@ -630,14 +766,14 @@ const KHATA_SCREEN = {
             ${items.map((row, i) => `<tr>
               <td>${i + 1}</td>
               <td>${this._escape(row.description || 'Item')}</td>
-              ${bill.bill_type === 'gst' ? `<td>${row.hsn_code || '-'}</td>` : ''}
-              <td>${row.metal} ${row.purity}</td>
-              <td>${row.gross_weight || '-'}</td>
-              <td class="amt">₹${row.rate.toFixed(2)}</td>
+              ${bill.bill_type === 'gst' ? `<td>${this._escape(row.hsn_code || '-')}</td>` : ''}
+              <td>${this._escape(row.metal)} ${this._escape(row.purity)}</td>
+              <td>${this._escape(String(row.gross_weight || '-'))}</td>
+              <td class="amt">₹${Number(row.rate).toFixed(2)}</td>
               <td class="amt">${row.qty}</td>
-              <td class="amt">₹${row.making.toFixed(2)}</td>
-              ${bill.bill_type === 'gst' ? `<td class="amt">₹${row.wastageAmt.toFixed(2)}</td>` : ''}
-              <td class="amt">₹${row.lineTotal.toFixed(2)}</td>
+              <td class="amt">₹${Number(row.making).toFixed(2)}</td>
+              ${bill.bill_type === 'gst' ? `<td class="amt">₹${Number(row.wastageAmt).toFixed(2)}</td>` : ''}
+              <td class="amt">₹${Number(row.lineTotal).toFixed(2)}</td>
             </tr>`).join('')}
           </tbody>
         </table>
@@ -661,7 +797,7 @@ const KHATA_SCREEN = {
         </div>
         <div class="footer">
           <p>Thank you for your business!</p>
-          <p>${settings.shop_name || ''}</p>
+          <p>${this._escape(settings.shop_name || '')}</p>
         </div>
         <div class="no-print" style="text-align:center;margin-top:20px">
           <button onclick="window.print()" style="padding:8px 20px;font-size:14px;cursor:pointer">Print</button>
@@ -677,6 +813,7 @@ const KHATA_SCREEN = {
     const settings = await API.invoke('settings:get').catch(() => ({}));
     const c = this._selectedCustomer || {};
     const w = window.open('', '_blank', 'width=700,height=600');
+    if (!w) { this._showToast('Popup blocked. Please allow popups to print.', 'error'); return; }
     w.document.write(`
       <!DOCTYPE html><html><head>
       <title>Payment Receipt</title>
@@ -699,25 +836,25 @@ const KHATA_SCREEN = {
       <div class="receipt">
         <div class="header">
           <h1>${this._escape(settings.shop_name || 'Jwellers Edith')}</h1>
-          <div class="sub">${settings.address || ''}${settings.city ? ', ' + settings.city : ''}${settings.phone ? ' | Ph: ' + settings.phone : ''}</div>
+          <div class="sub">${this._escape(settings.address || '')}${settings.city ? ', ' + this._escape(settings.city) : ''}${settings.phone ? ' | Ph: ' + this._escape(settings.phone) : ''}</div>
           <div class="sub">Payment Receipt</div>
         </div>
         <div class="amount-box">
           <div class="lbl">Amount Received</div>
-          <div class="amt">₹${data.amount.toFixed(2)}</div>
+          <div class="amt">₹${Number(data.amount || 0).toFixed(2)}</div>
         </div>
         <div class="details">
           <div class="row"><span class="label">Customer</span><span><strong>${this._escape(c.name || data.customerName || '')}</strong></span></div>
-          <div class="row"><span class="label">Date</span><span>${data.payment_date || new Date().toLocaleDateString('en-IN')}</span></div>
-          <div class="row"><span class="label">Payment Method</span><span>${data.payment_method || 'Cash'}</span></div>
+          <div class="row"><span class="label">Date</span><span>${this._escape(data.payment_date || new Date().toLocaleDateString('en-IN'))}</span></div>
+          <div class="row"><span class="label">Payment Method</span><span>${this._escape((data.payment_method || 'Cash').toUpperCase())}</span></div>
           ${data.reference_number ? `<div class="row"><span class="label">Reference</span><span>${this._escape(data.reference_number)}</span></div>` : ''}
           ${data.notes ? `<div class="row"><span class="label">Notes</span><span>${this._escape(data.notes)}</span></div>` : ''}
-          ${data.bill_id ? `<div class="row"><span class="label">Bill Linked</span><span>${this._escape(data.billInvoice || '#' + data.bill_id)}</span></div>` : ''}
-          ${data.newBalance !== undefined ? `<div class="row" style="border-top:2px solid #333;margin-top:8px;padding-top:8px;font-weight:bold"><span>Balance After Payment</span><span>₹${data.newBalance.toFixed(2)}</span></div>` : ''}
+          ${data.bill_id || data.billInvoice ? `<div class="row"><span class="label">Bill Linked</span><span>${this._escape(data.billInvoice || '#' + data.bill_id)}</span></div>` : ''}
+          ${data.newBalance !== undefined ? `<div class="row" style="border-top:2px solid #333;margin-top:8px;padding-top:8px;font-weight:bold"><span>Balance After Payment</span><span>₹${Number(data.newBalance || 0).toFixed(2)}</span></div>` : ''}
         </div>
         <div class="footer">
           <p>Thank you for your payment!</p>
-          <p>${settings.shop_name || ''}</p>
+          <p>${this._escape(settings.shop_name || '')}</p>
         </div>
         <div class="no-print" style="text-align:center;margin-top:16px">
           <button onclick="window.print()" style="padding:8px 20px;font-size:14px;cursor:pointer">Print</button>
@@ -737,6 +874,7 @@ const KHATA_SCREEN = {
     const amountLbl = isReduce ? 'Amount Refunded / Reduced' : 'Deposit Amount Received';
     const amountColor = isReduce ? '#c0392b' : '#27ae60';
     const w = window.open('', '_blank', 'width=700,height=600');
+    if (!w) { this._showToast('Popup blocked. Please allow popups to print.', 'error'); return; }
     w.document.write(`
       <!DOCTYPE html><html><head>
       <title>${title}</title>
@@ -759,23 +897,23 @@ const KHATA_SCREEN = {
       <div class="receipt">
         <div class="header">
           <h1>${this._escape(settings.shop_name || 'Jwellers Edith')}</h1>
-          <div class="sub">${settings.address || ''}${settings.city ? ', ' + settings.city : ''}${settings.phone ? ' | Ph: ' + settings.phone : ''}</div>
+          <div class="sub">${this._escape(settings.address || '')}${settings.city ? ', ' + this._escape(settings.city) : ''}${settings.phone ? ' | Ph: ' + this._escape(settings.phone) : ''}</div>
           <div class="sub">${title}</div>
         </div>
         <div class="amount-box">
           <div class="lbl">${amountLbl}</div>
-          <div class="amt">₹${data.amount.toFixed(2)}</div>
+          <div class="amt">₹${Number(data.amount || 0).toFixed(2)}</div>
         </div>
         <div class="details">
           <div class="row"><span class="label">Customer</span><span><strong>${this._escape(c.name || data.customerName || '')}</strong></span></div>
           <div class="row"><span class="label">Date</span><span>${new Date().toLocaleDateString('en-IN')}</span></div>
           ${data.reason ? `<div class="row"><span class="label">Action Type</span><span><strong>${isReduce ? 'Reduction / Refund' : 'Deposit Add'}</strong></span></div>` : ''}
           ${data.notes ? `<div class="row"><span class="label">Notes / Narration</span><span>${this._escape(data.notes)}</span></div>` : ''}
-          ${data.newBalance !== undefined ? `<div class="row" style="border-top:2px solid #333;margin-top:8px;padding-top:8px;font-weight:bold"><span>Net Ledger Balance</span><span>₹${data.newBalance.toFixed(2)}</span></div>` : ''}
+          ${data.newBalance !== undefined ? `<div class="row" style="border-top:2px solid #333;margin-top:8px;padding-top:8px;font-weight:bold"><span>Net Ledger Balance</span><span>₹${Number(data.newBalance || 0).toFixed(2)}</span></div>` : ''}
         </div>
         <div class="footer">
           <p>${isReduce ? 'Deposit reduced successfully' : 'Deposit recorded successfully'}</p>
-          <p>${settings.shop_name || ''}</p>
+          <p>${this._escape(settings.shop_name || '')}</p>
         </div>
         <div class="no-print" style="text-align:center;margin-top:16px">
           <button onclick="window.print()" style="padding:8px 20px;font-size:14px;cursor:pointer">Print</button>
@@ -790,11 +928,17 @@ const KHATA_SCREEN = {
   _showEditTransactionModal(txn) {
     const container = document.getElementById('khata-modal-container');
     const isPayment = txn.transaction_type === 'payment';
+    const isDeposit = txn.transaction_type === 'deposit';
+    const isRefund = txn.transaction_type === 'refund';
     const isAdjDebit = txn.transaction_type === 'adjustment_debit';
-    const isAdjCredit = txn.transaction_type === 'adjustment_credit';
     const isOpeningBal = txn.transaction_type === 'opening_balance';
-    const amount = isOpeningBal ? (txn.debit - txn.credit) : (isAdjDebit ? txn.debit : txn.credit);
-    const title = isPayment ? 'Edit Payment' : (isOpeningBal ? 'Edit Opening Balance' : 'Edit Adjustment');
+    const amount = isOpeningBal ? ((txn.debit || 0) - (txn.credit || 0)) : ((isAdjDebit || isRefund) ? (txn.debit || 0) : (txn.credit || 0));
+    const title = isPayment ? 'Edit Payment'
+      : isDeposit ? 'Edit Advance Deposit'
+      : isRefund ? 'Edit Deposit Refund / Reduction'
+      : isOpeningBal ? 'Edit Opening Balance'
+      : isAdjDebit ? 'Edit Debit Adjustment'
+      : 'Edit Credit Adjustment';
 
     container.innerHTML = `
       <div class="modal-overlay" id="edit-txn-modal">
@@ -809,13 +953,14 @@ const KHATA_SCREEN = {
               ${isPayment ? `
               <div class="form-group">
                 <label for="edit-txn-amount">Amount *</label>
-                <input type="number" id="edit-txn-amount" class="form-control" step="0.01" value="${amount}" autofocus>
+                <input type="number" id="edit-txn-amount" class="form-control" step="0.01" min="0.01" value="${amount}" autofocus>
               </div>
               <div class="form-row">
                 <div class="form-group">
                   <label for="edit-txn-date">Date</label>
                   <input type="date" id="edit-txn-date" class="form-control" value="${txn.transaction_date || new Date().toISOString().split('T')[0]}">
                 </div>
+                ${txn.payment_id ? `
                 <div class="form-group">
                   <label for="edit-txn-method">Method</label>
                   <select id="edit-txn-method" class="form-control">
@@ -824,7 +969,7 @@ const KHATA_SCREEN = {
                     <option value="card" ${txn.payment_method === 'card' ? 'selected' : ''}>Card</option>
                     <option value="other" ${txn.payment_method === 'other' ? 'selected' : ''}>Other</option>
                   </select>
-                </div>
+                </div>` : ''}
               </div>
               ` : (isOpeningBal ? `
               <div class="form-group">
@@ -860,7 +1005,7 @@ const KHATA_SCREEN = {
     `;
     document.getElementById('edit-txn-close').addEventListener('click', () => container.innerHTML = '');
     document.getElementById('edit-txn-cancel').addEventListener('click', () => container.innerHTML = '');
-    container.addEventListener('click', e => { if (e.target.id === 'edit-txn-modal') container.innerHTML = ''; });
+    document.getElementById('edit-txn-modal')?.addEventListener('click', e => { if (e.target.id === 'edit-txn-modal') container.innerHTML = ''; });
     document.getElementById('edit-txn-save').addEventListener('click', async () => {
       const amountInput = document.getElementById('edit-txn-amount');
       const dateInput = document.getElementById('edit-txn-date');
@@ -869,6 +1014,10 @@ const KHATA_SCREEN = {
       const newAmount = parseFloat(amountInput.value);
       if (isNaN(newAmount) || (!isOpeningBal && newAmount <= 0)) {
         document.getElementById('edit-txn-alert').innerHTML = '<div class="alert alert-error">Please enter a valid amount</div>';
+        return;
+      }
+      if (Math.abs(newAmount) > 999999999) {
+        document.getElementById('edit-txn-alert').innerHTML = '<div class="alert alert-error">Amount exceeds maximum allowed value</div>';
         return;
       }
       if (isOpeningBal && newAmount === 0) {
@@ -882,7 +1031,7 @@ const KHATA_SCREEN = {
         const updateData = {
           amount: newAmount,
           transaction_date: dateInput.value || undefined,
-          notes: notesInput.value.trim() || undefined
+          notes: notesInput.value.trim()
         };
         if (isPayment && methodInput) {
           updateData.payment_method = methodInput.value;
@@ -894,7 +1043,8 @@ const KHATA_SCREEN = {
           await Promise.all([
             this._reloadCustomersList(),
             this._loadCustomerSummary(this._selectedCustomer.id),
-            this._loadCustomerTransactions()
+            this._loadCustomerTransactions(),
+            this._loadUndoRedoStatus()
           ]);
           this._renderMainView();
           window.dispatchEvent(new CustomEvent('customer-changed'));
@@ -911,7 +1061,7 @@ const KHATA_SCREEN = {
   _confirmDeleteTransaction(txn) {
     const container = document.getElementById('khata-modal-container');
     const typeLabel = this._transactionTypeLabel(txn.transaction_type);
-    const amount = txn.debit > 0 ? txn.debit : txn.credit;
+    const amount = Number(txn.debit > 0 ? txn.debit : txn.credit || 0);
     const isBill = txn.transaction_type === 'bill';
     const isOpening = txn.transaction_type === 'opening_balance';
     let warning = 'This will recalculate all subsequent khata balances.';
@@ -937,7 +1087,7 @@ const KHATA_SCREEN = {
     `;
     document.getElementById('delete-txn-close').addEventListener('click', () => container.innerHTML = '');
     document.getElementById('delete-txn-cancel').addEventListener('click', () => container.innerHTML = '');
-    container.addEventListener('click', e => { if (e.target.id === 'delete-txn-modal') container.innerHTML = ''; });
+    document.getElementById('delete-txn-modal')?.addEventListener('click', e => { if (e.target.id === 'delete-txn-modal') container.innerHTML = ''; });
     document.getElementById('delete-txn-confirm').addEventListener('click', async () => {
       const btn = document.getElementById('delete-txn-confirm');
       btn.disabled = true;
@@ -945,12 +1095,13 @@ const KHATA_SCREEN = {
       try {
         await API.invoke('khata:deleteTransaction', { id: txn.id });
         container.innerHTML = '';
-        Toast.show('Transaction deleted', 'success');
+        Toast.show('Transaction deleted (press Undo / Ctrl+Z to restore)', 'success');
         if (this._selectedCustomer) {
           await Promise.all([
             this._reloadCustomersList(),
             this._loadCustomerSummary(this._selectedCustomer.id),
-            this._loadCustomerTransactions()
+            this._loadCustomerTransactions(),
+            this._loadUndoRedoStatus()
           ]);
           this._renderMainView();
           window.dispatchEvent(new CustomEvent('customer-changed'));
@@ -1051,7 +1202,11 @@ const KHATA_SCREEN = {
     const term = input.value.trim();
     if (!term) return;
     try {
-      const customers = await this._searchCustomers(term);
+      const [customers, allBalances] = await Promise.all([
+        this._searchCustomers(term),
+        this._fetchAllCustomers()
+      ]);
+      const balanceMap = new Map(allBalances.map(b => [b.customer_id, Number(b.balance || 0)]));
       this._customers = customers.map(c => ({
         customer_id: c.id,
         customer_name: c.name,
@@ -1059,7 +1214,7 @@ const KHATA_SCREEN = {
         phone1: c.phone1 || '',
         city: c.city || '',
         address: c.address || '',
-        balance: 0
+        balance: balanceMap.has(c.id) ? balanceMap.get(c.id) : 0
       }));
       this._renderMainView();
     } catch (err) {
@@ -1075,10 +1230,10 @@ const KHATA_SCREEN = {
     this._filterType = '';
     await Promise.all([
       this._loadCustomerSummary(customer.id),
-      this._loadCustomerTransactions()
+      this._loadCustomerTransactions(),
+      this._loadUndoRedoStatus()
     ]);
     this._renderMainView();
-    this._bindCustomerViewEvents();
   },
 
   _bindCustomerViewEvents() {
@@ -1170,6 +1325,9 @@ const KHATA_SCREEN = {
     document.getElementById('khata-create-bill-btn')?.addEventListener('click', () => this._createBill());
     document.getElementById('khata-opening-balance-btn')?.addEventListener('click', () => this._showOpeningBalanceModal());
     document.getElementById('khata-deposit-btn')?.addEventListener('click', () => this._showDepositModal());
+    document.getElementById('khata-adjust-btn')?.addEventListener('click', () => this._showAdjustModal());
+    document.getElementById('khata-undo-btn')?.addEventListener('click', () => this._undo());
+    document.getElementById('khata-redo-btn')?.addEventListener('click', () => this._redo());
     document.getElementById('khata-filter-apply')?.addEventListener('click', () => {
       this._filterDateFrom = document.getElementById('khata-filter-from')?.value || '';
       this._filterDateTo = document.getElementById('khata-filter-to')?.value || '';
@@ -1202,12 +1360,20 @@ const KHATA_SCREEN = {
 
     const shareBtn = document.getElementById('khata-share-btn');
     const dropdown = document.getElementById('khata-share-dropdown');
+    if (this._onShareDocClick) {
+      document.removeEventListener('click', this._onShareDocClick);
+      this._onShareDocClick = null;
+    }
     if (shareBtn && dropdown) {
       shareBtn.addEventListener('click', (e) => {
         e.stopPropagation();
         dropdown.style.display = dropdown.style.display === 'none' ? 'block' : 'none';
       });
-      document.addEventListener('click', () => { dropdown.style.display = 'none'; }, { once: false });
+      this._onShareDocClick = () => {
+        const dd = document.getElementById('khata-share-dropdown');
+        if (dd) dd.style.display = 'none';
+      };
+      document.addEventListener('click', this._onShareDocClick);
       dropdown.querySelectorAll('.dropdown-item').forEach(item => {
         item.addEventListener('click', () => {
           dropdown.style.display = 'none';
@@ -1367,7 +1533,7 @@ const KHATA_SCREEN = {
     const close = () => { container.innerHTML = ''; };
     document.getElementById('wa-preview-close')?.addEventListener('click', close);
     document.getElementById('wa-preview-cancel')?.addEventListener('click', close);
-    container.addEventListener('click', e => { if (e.target.id === 'whatsapp-preview-modal') close(); });
+    document.getElementById('whatsapp-preview-modal')?.addEventListener('click', e => { if (e.target.id === 'whatsapp-preview-modal') close(); });
 
     document.getElementById('wa-toggle-p1')?.addEventListener('click', () => {
       container.innerHTML = '';
@@ -1436,7 +1602,13 @@ const KHATA_SCREEN = {
   _showReceivePaymentModal() {
     const c = this._selectedCustomer;
     if (!c) return;
-    const balance = this._customerSummary ? this._customerSummary.khata_balance : 0;
+    this._selectedBillForPayment = null;
+    const s = this._customerSummary;
+    const pendingDues = s ? (s.pending_dues !== undefined ? s.pending_dues : Math.max(0, s.khata_balance || 0)) : 0;
+    const creditBal = s ? (s.credit_balance || 0) : 0;
+    const duesLabel = pendingDues > 0
+      ? `Dues: <strong>₹${Number(pendingDues).toFixed(2)}</strong>`
+      : (creditBal > 0 ? `Credit: <strong style="color:#27ae60;">₹${Number(creditBal).toFixed(2)}</strong>` : 'Dues: <strong>₹0.00</strong>');
     const container = document.getElementById('khata-modal-container');
 
     container.innerHTML = `
@@ -1448,7 +1620,7 @@ const KHATA_SCREEN = {
           </div>
           <div class="modal-body">
             <div id="receive-payment-alert"></div>
-            <p style="margin-bottom:16px">Customer: <strong>${this._escape(c.name)}</strong> | Dues: <strong>₹${balance.toFixed(2)}</strong></p>
+            <p style="margin-bottom:16px">Customer: <strong>${this._escape(c.name)}</strong> | ${duesLabel}</p>
             <form id="receive-payment-form" onsubmit="return false">
               <div class="form-group">
                 <label for="rp-amount">Amount *</label>
@@ -1502,10 +1674,15 @@ const KHATA_SCREEN = {
 
     document.getElementById('receive-payment-close').addEventListener('click', () => container.innerHTML = '');
     document.getElementById('receive-payment-cancel').addEventListener('click', () => container.innerHTML = '');
-    container.addEventListener('click', e => { if (e.target.id === 'receive-payment-modal') container.innerHTML = ''; });
+    document.getElementById('receive-payment-modal')?.addEventListener('click', e => { if (e.target.id === 'receive-payment-modal') container.innerHTML = ''; });
 
     document.getElementById('rp-link-bill')?.addEventListener('change', e => {
       document.getElementById('rp-bill-select').style.display = e.target.checked ? 'block' : 'none';
+      if (!e.target.checked) {
+        this._selectedBillForPayment = null;
+        const inp = document.getElementById('rp-bill-search');
+        if (inp) inp.value = '';
+      }
     });
 
     let billSearchTimeout;
@@ -1548,8 +1725,8 @@ const KHATA_SCREEN = {
 
   async _recordPayment() {
     const amount = parseFloat(document.getElementById('rp-amount').value);
-    if (!amount || amount <= 0) {
-      document.getElementById('receive-payment-alert').innerHTML = '<div class="alert alert-error">Please enter a valid amount</div>';
+    if (!amount || amount <= 0 || amount > 999999999) {
+      document.getElementById('receive-payment-alert').innerHTML = '<div class="alert alert-error">Please enter a valid positive amount</div>';
       return;
     }
 
@@ -1578,17 +1755,19 @@ const KHATA_SCREEN = {
       this._selectedBillForPayment = null;
       this._showToast('Payment of ₹' + amount.toFixed(2) + ' recorded', 'success');
       await Promise.all([
+        this._reloadCustomersList(),
         this._loadCustomerSummary(this._selectedCustomer.id),
-        this._refreshTransactions()
+        this._loadCustomerTransactions(),
+        this._loadUndoRedoStatus()
       ]);
       const newBalance = this._customerSummary ? this._customerSummary.khata_balance : undefined;
       this._printPaymentReceipt({
         ...paymentData,
         customerName: this._selectedCustomer.name,
         newBalance,
+        bill_id: linkedBill ? linkedBill.id : undefined,
         billInvoice: linkedBill ? linkedBill.invoice : undefined
       });
-      await this._reloadCustomersList();
       window.dispatchEvent(new CustomEvent('customer-changed'));
       this._renderMainView();
     } catch (err) {
@@ -1649,6 +1828,11 @@ const KHATA_SCREEN = {
                 </div>
               </div>
 
+              <div class="form-group" style="margin-bottom:14px;">
+                <label for="deposit-date" style="font-weight:600;">Date</label>
+                <input type="date" id="deposit-date" class="form-control" value="${new Date().toISOString().split('T')[0]}">
+              </div>
+
               <div class="form-group" id="deposit-reason-group" style="display:none;margin-bottom:14px;">
                 <label for="deposit-reason" style="font-weight:600;">Reason for Reducing (घटाने का कारण)</label>
                 <select id="deposit-reason" class="form-control">
@@ -1701,9 +1885,11 @@ const KHATA_SCREEN = {
       amountLbl.textContent = 'Amount to Reduce / Refund (घटाने/वापसी की राशि ₹) *';
       limitHint.style.display = 'block';
       if (currentDeposit <= 0) {
-        limitHint.textContent = 'ℹ️ Note: Recorded advance deposit is ₹0.00. Refund will be recorded as customer adjustment.';
+        limitHint.textContent = '⚠️ Available advance deposit is ₹0.00. Record a deposit first, or use "Adjust" for manual debit.';
+        saveBtn.disabled = true;
       } else {
         limitHint.textContent = `Maximum reducible amount is ₹${Number(currentDeposit).toLocaleString('en-IN', {minimumFractionDigits: 2})}`;
+        saveBtn.disabled = false;
       }
       reasonGroup.style.display = 'block';
       notesInput.placeholder = 'e.g. Returned cash advance / refund to customer';
@@ -1713,21 +1899,22 @@ const KHATA_SCREEN = {
 
     document.getElementById('deposit-close')?.addEventListener('click', () => container.innerHTML = '');
     document.getElementById('deposit-cancel')?.addEventListener('click', () => container.innerHTML = '');
-    container.addEventListener('click', e => { if (e.target.id === 'deposit-modal') container.innerHTML = ''; });
+    document.getElementById('deposit-modal')?.addEventListener('click', e => { if (e.target.id === 'deposit-modal') container.innerHTML = ''; });
     document.getElementById('deposit-save')?.addEventListener('click', () => this._recordDeposit(currentDeposit));
   },
 
   async _recordDeposit(currentDeposit = 0) {
     const amount = parseFloat(document.getElementById('deposit-amount')?.value);
     const mode = document.getElementById('deposit-mode')?.value || 'add';
+    const transactionDate = document.getElementById('deposit-date')?.value || undefined;
 
-    if (!amount || amount <= 0) {
-      document.getElementById('deposit-alert').innerHTML = '<div class="alert alert-error">Please enter a valid amount</div>';
+    if (!amount || amount <= 0 || amount > 999999999) {
+      document.getElementById('deposit-alert').innerHTML = '<div class="alert alert-error">Please enter a valid positive amount</div>';
       return;
     }
 
-    if (mode === 'reduce' && currentDeposit > 0 && amount > currentDeposit) {
-      document.getElementById('deposit-alert').innerHTML = `<div class="alert alert-error">Cannot reduce ₹${amount.toFixed(2)}. Available deposit is only ₹${currentDeposit.toFixed(2)}</div>`;
+    if (mode === 'reduce' && amount > currentDeposit) {
+      document.getElementById('deposit-alert').innerHTML = `<div class="alert alert-error">Cannot reduce ₹${amount.toFixed(2)}. Available deposit is only ₹${Number(currentDeposit || 0).toFixed(2)}</div>`;
       return;
     }
 
@@ -1744,22 +1931,26 @@ const KHATA_SCREEN = {
           customerId: this._selectedCustomer.id,
           amount,
           notes: depositNotes,
-          reason
+          reason,
+          transactionDate
         });
         this._showToast(`Deposit reduced by ₹${amount.toFixed(2)} successfully`, 'success');
       } else {
         await API.invoke('khata:recordDeposit', {
           customerId: this._selectedCustomer.id,
           amount,
-          notes: depositNotes
+          notes: depositNotes,
+          transactionDate
         });
         this._showToast(`Deposit of ₹${amount.toFixed(2)} added successfully`, 'success');
       }
 
       document.getElementById('khata-modal-container').innerHTML = '';
       await Promise.all([
+        this._reloadCustomersList(),
         this._loadCustomerSummary(this._selectedCustomer.id),
-        this._refreshTransactions()
+        this._loadCustomerTransactions(),
+        this._loadUndoRedoStatus()
       ]);
 
       const newBalance = this._customerSummary ? this._customerSummary.khata_balance : undefined;
@@ -1771,7 +1962,6 @@ const KHATA_SCREEN = {
         customerName: this._selectedCustomer.name,
         newBalance
       });
-      await this._reloadCustomersList();
       window.dispatchEvent(new CustomEvent('customer-changed'));
       this._renderMainView();
     } catch (err) {
@@ -1803,13 +1993,17 @@ const KHATA_SCREEN = {
               <ul style="margin:6px 0 0 16px;padding:0">
                 <li>Enter <strong>positive</strong> amount if customer owes you money (e.g. previous unpaid bills)</li>
                 <li>Enter <strong>negative</strong> amount if you owe the customer (e.g. they had credit balance)</li>
-                <li>You can add or update this anytime if previous dues change</li>
+                <li>Each customer can have one Opening Balance entry; edit it anytime or use <strong>Adjust</strong> for later changes</li>
               </ul>
             </div>
             <form id="opening-form" onsubmit="return false">
               <div class="form-group">
                 <label for="opening-amount">Amount *</label>
                 <input type="number" id="opening-amount" class="form-control" step="0.01" placeholder="e.g. 50000 or -10000" autofocus>
+              </div>
+              <div class="form-group">
+                <label for="opening-date">Date</label>
+                <input type="date" id="opening-date" class="form-control" value="${new Date().toISOString().split('T')[0]}">
               </div>
               <div class="form-group">
                 <label for="opening-notes">Notes</label>
@@ -1827,12 +2021,12 @@ const KHATA_SCREEN = {
 
     document.getElementById('opening-close').addEventListener('click', () => container.innerHTML = '');
     document.getElementById('opening-cancel').addEventListener('click', () => container.innerHTML = '');
-    container.addEventListener('click', e => { if (e.target.id === 'opening-modal') container.innerHTML = ''; });
+    document.getElementById('opening-modal')?.addEventListener('click', e => { if (e.target.id === 'opening-modal') container.innerHTML = ''; });
 
     document.getElementById('opening-save').addEventListener('click', async () => {
       const amount = parseFloat(document.getElementById('opening-amount').value);
-      if (isNaN(amount) || amount === 0) {
-        document.getElementById('opening-alert').innerHTML = '<div class="alert alert-error">Please enter a non-zero amount</div>';
+      if (isNaN(amount) || amount === 0 || Math.abs(amount) > 999999999) {
+        document.getElementById('opening-alert').innerHTML = '<div class="alert alert-error">Please enter a valid non-zero amount</div>';
         return;
       }
       const btn = document.getElementById('opening-save');
@@ -1840,15 +2034,18 @@ const KHATA_SCREEN = {
       btn.textContent = 'Recording...';
       try {
         const notes = document.getElementById('opening-notes').value.trim() || undefined;
-        await API.invoke('khata:recordOpeningBalance', { customerId: this._selectedCustomer.id, amount, notes });
+        const transactionDate = document.getElementById('opening-date').value || undefined;
+        await API.invoke('khata:recordOpeningBalance', { customerId: this._selectedCustomer.id, amount, notes, transactionDate });
         document.getElementById('khata-modal-container').innerHTML = '';
         this._showToast('Opening balance recorded', 'success');
         await Promise.all([
+          this._reloadCustomersList(),
           this._loadCustomerSummary(this._selectedCustomer.id),
-          this._refreshTransactions()
+          this._loadCustomerTransactions(),
+          this._loadUndoRedoStatus()
         ]);
         this._renderMainView();
-        this._bindCustomerViewEvents();
+        window.dispatchEvent(new CustomEvent('customer-changed'));
       } catch (err) {
         document.getElementById('opening-alert').innerHTML = `<div class="alert alert-error">${this._escape(err.message)}</div>`;
       } finally {
@@ -1858,22 +2055,132 @@ const KHATA_SCREEN = {
     });
   },
 
+  _showAdjustModal() {
+    const c = this._selectedCustomer;
+    if (!c) return;
+    const container = document.getElementById('khata-modal-container');
+    container.innerHTML = `
+      <div class="modal-overlay" id="adjust-modal">
+        <div class="modal" style="max-width:460px;width:95%;">
+          <div class="modal-header">
+            <h2>Manual Ledger Adjustment</h2>
+            <button class="modal-close" id="adjust-close">&times;</button>
+          </div>
+          <div class="modal-body">
+            <div id="adjust-alert"></div>
+            <p style="margin-bottom:12px">Customer: <strong>${this._escape(c.name)}</strong></p>
+            <form id="adjust-form" onsubmit="return false">
+              <div class="form-group">
+                <label for="adjust-type">Adjustment Type</label>
+                <select id="adjust-type" class="form-control">
+                  <option value="debit">Debit (Add to Dues / Customer owes more)</option>
+                  <option value="credit">Credit (Reduce Dues / Discount / Rebate)</option>
+                </select>
+              </div>
+              <div class="form-row">
+                <div class="form-group">
+                  <label for="adjust-amount">Amount (₹) *</label>
+                  <input type="number" id="adjust-amount" class="form-control" step="0.01" min="0.01" placeholder="Enter amount" autofocus>
+                </div>
+                <div class="form-group">
+                  <label for="adjust-date">Date</label>
+                  <input type="date" id="adjust-date" class="form-control" value="${new Date().toISOString().split('T')[0]}">
+                </div>
+              </div>
+              <div class="form-group">
+                <label for="adjust-notes">Reason / Notes *</label>
+                <textarea id="adjust-notes" class="form-control" rows="2" placeholder="e.g. Discount, old rounding adjustment, extra charge"></textarea>
+              </div>
+            </form>
+          </div>
+          <div class="modal-footer">
+            <button class="btn btn-secondary" id="adjust-cancel">Cancel</button>
+            <button class="btn btn-primary" id="adjust-save">Save Adjustment</button>
+          </div>
+        </div>
+      </div>
+    `;
+    document.getElementById('adjust-close')?.addEventListener('click', () => container.innerHTML = '');
+    document.getElementById('adjust-cancel')?.addEventListener('click', () => container.innerHTML = '');
+    document.getElementById('adjust-modal')?.addEventListener('click', e => { if (e.target.id === 'adjust-modal') container.innerHTML = ''; });
+    document.getElementById('adjust-save')?.addEventListener('click', async () => {
+      const type = document.getElementById('adjust-type').value;
+      const rawAmt = parseFloat(document.getElementById('adjust-amount').value);
+      const notes = document.getElementById('adjust-notes').value.trim();
+      const transaction_date = document.getElementById('adjust-date').value || undefined;
+      if (isNaN(rawAmt) || rawAmt <= 0 || rawAmt > 999999999) {
+        document.getElementById('adjust-alert').innerHTML = '<div class="alert alert-error">Please enter a valid positive amount</div>';
+        return;
+      }
+      if (!notes) {
+        document.getElementById('adjust-alert').innerHTML = '<div class="alert alert-error">Please enter a reason/note for this adjustment</div>';
+        return;
+      }
+      const btn = document.getElementById('adjust-save');
+      btn.disabled = true;
+      btn.textContent = 'Saving...';
+      try {
+        const signedAmount = type === 'credit' ? -rawAmt : rawAmt;
+        await API.invoke('khata:adjust', {
+          customerId: this._selectedCustomer.id,
+          data: { amount: signedAmount, notes, transaction_date }
+        });
+        container.innerHTML = '';
+        this._showToast(`Adjustment (${type === 'credit' ? 'Credit' : 'Debit'}) of ₹${rawAmt.toFixed(2)} recorded`, 'success');
+        await Promise.all([
+          this._reloadCustomersList(),
+          this._loadCustomerSummary(this._selectedCustomer.id),
+          this._loadCustomerTransactions(),
+          this._loadUndoRedoStatus()
+        ]);
+        this._renderMainView();
+        window.dispatchEvent(new CustomEvent('customer-changed'));
+      } catch (err) {
+        document.getElementById('adjust-alert').innerHTML = `<div class="alert alert-error">${this._escape(err.message)}</div>`;
+      } finally {
+        btn.disabled = false;
+        btn.textContent = 'Save Adjustment';
+      }
+    });
+  },
+
   _createBill() {
     APP_STATE.set('billCustomer', this._selectedCustomer);
     DASHBOARD_SCREEN.navigate('billing');
   },
 
-  _exportLedger() {
-    if (!this._transactions || !this._transactions.length) { Toast.show('No transactions to export', 'info'); return; }
+  async _exportLedger() {
+    if (!this._selectedCustomer) { Toast.show('Select a customer first', 'info'); return; }
+    let txns = this._transactions || [];
+    try {
+      const params = {
+        customer_id: this._selectedCustomer.id,
+        page: 1,
+        pageSize: 100000,
+        sortColumn: 'id',
+        sortDirection: 'ASC'
+      };
+      if (this._filterDateFrom) params.date_from = this._filterDateFrom;
+      if (this._filterDateTo) params.date_to = this._filterDateTo;
+      if (this._filterType) params.transaction_type = this._filterType;
+      const result = await API.invoke('khata:search', params);
+      if (result && Array.isArray(result.data)) txns = result.data;
+    } catch (_) {}
+
+    if (!txns.length) { Toast.show('No transactions to export', 'info'); return; }
+    const esc = (v) => String(v ?? '').replace(/"/g, '""');
     const header = 'Date,Type,Reference,Debit,Credit,Balance,Method,Notes';
-    const rows = this._transactions.map(t => {
+    const rows = txns.map(t => {
       const date = t.transaction_date || '';
       const type = this._transactionTypeLabel(t.transaction_type) || '';
-      const ref = t.bill_id ? 'Bill #' + t.bill_id : (t.payment_id ? 'Payment #' + t.payment_id : '');
-      return `"${date}","${type}","${ref}","${t.debit || 0}","${t.credit || 0}","${t.balance || 0}","${(t.payment_method || '')}","${(t.notes || '').replace(/"/g, '""')}"`;
+      const ref = t.invoice_number || (t.bill_id ? 'Bill #' + t.bill_id : (t.payment_id ? 'Payment #' + t.payment_id : ''));
+      const debit = Number(t.debit || 0).toFixed(2);
+      const credit = Number(t.credit || 0).toFixed(2);
+      const bal = Number(t.balance || 0).toFixed(2);
+      return `"${esc(date)}","${esc(type)}","${esc(ref)}","${debit}","${credit}","${bal}","${esc((t.payment_method || '').toUpperCase())}","${esc(t.notes || '')}"`;
     }).join('\n');
-    this._downloadCSV([header, rows].join('\n'), 'khata_ledger_' + (this._selectedCustomer ? this._selectedCustomer.name.replace(/\s+/g, '_') : 'export') + '.csv');
-    Toast.success('Ledger exported');
+    this._downloadCSV([header, rows].join('\n'), 'khata_ledger_' + this._selectedCustomer.name.replace(/\s+/g, '_') + '.csv');
+    Toast.success(`Exported ${txns.length} transaction(s)`);
   },
 
   _downloadCSV(content, filename) {

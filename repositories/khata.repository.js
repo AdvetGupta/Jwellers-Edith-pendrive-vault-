@@ -1,6 +1,10 @@
 const BaseRepository = require('./base_repository');
-const { parsePagination, parseSort, buildMeta, buildOrderClause } = require('../utils/pagination');
+const { parsePagination, parseSort, buildMeta } = require('../utils/pagination');
 const { VALID_KHATA_SORT_COLUMNS } = require('../validation/schemas');
+
+function round2(n) {
+  return Math.round((Number(n) || 0) * 100) / 100;
+}
 
 class KhataRepository extends BaseRepository {
   constructor() {
@@ -9,7 +13,7 @@ class KhataRepository extends BaseRepository {
 
   search(query = {}) {
     const { page, pageSize } = parsePagination(query);
-    const { sortColumn, sortDirection } = parseSort(query, VALID_KHATA_SORT_COLUMNS, 'created_at');
+    const { sortColumn, sortDirection } = parseSort(query, VALID_KHATA_SORT_COLUMNS, 'id');
     const db = this.getDb();
 
     const conditions = [];
@@ -36,16 +40,26 @@ class KhataRepository extends BaseRepository {
     }
 
     const whereClause = conditions.length > 0 ? 'WHERE ' + conditions.join(' AND ') : '';
-    const orderClause = buildOrderClause(sortColumn, sortDirection, 'k');
+    const orderClause = sortColumn === 'id'
+      ? `ORDER BY k.id ${sortDirection}`
+      : `ORDER BY k.${sortColumn} ${sortDirection}, k.id ${sortDirection}`;
 
     const countSql = `SELECT COUNT(*) as count FROM khata_transactions k ${whereClause}`;
     const total = db.prepare(countSql).get(...params).count;
 
     const dataSql = `
-      SELECT k.*, c.name as customer_name, u.display_name as user_name
+      SELECT k.*,
+             c.name as customer_name,
+             u.display_name as user_name,
+             p.payment_method as payment_method,
+             p.reference_number as reference_number,
+             b.invoice_number as invoice_number,
+             b.status as bill_status
       FROM khata_transactions k
       LEFT JOIN customers c ON c.id = k.customer_id
       LEFT JOIN users u ON u.id = k.user_id
+      LEFT JOIN payments p ON p.id = k.payment_id
+      LEFT JOIN bills b ON b.id = k.bill_id
       ${whereClause}
       ${orderClause} LIMIT ? OFFSET ?`;
     const data = db.prepare(dataSql).all(...params, pageSize, (page - 1) * pageSize);
@@ -54,10 +68,21 @@ class KhataRepository extends BaseRepository {
   }
 
   getCustomerKhata(customerId) {
-    return this.findAll({
-      where: { customer_id: customerId },
-      orderBy: 'id ASC'
-    });
+    const db = this.getDb();
+    return db.prepare(`
+      SELECT k.*,
+             u.display_name as user_name,
+             p.payment_method as payment_method,
+             p.reference_number as reference_number,
+             b.invoice_number as invoice_number,
+             b.status as bill_status
+      FROM khata_transactions k
+      LEFT JOIN users u ON u.id = k.user_id
+      LEFT JOIN payments p ON p.id = k.payment_id
+      LEFT JOIN bills b ON b.id = k.bill_id
+      WHERE k.customer_id = ?
+      ORDER BY k.id ASC
+    `).all(customerId);
   }
 
   getCurrentBalance(customerId) {
@@ -68,13 +93,14 @@ class KhataRepository extends BaseRepository {
       WHERE customer_id = ?
       ORDER BY id DESC LIMIT 1
     `).get(customerId);
-    return row ? row.balance : 0;
+    return round2(row ? row.balance : 0);
   }
 
   getOutstandingCustomers() {
     const db = this.getDb();
     return db.prepare(`
-      SELECT k.customer_id, c.customer_id as cust_code, c.name as customer_name, c.relation, c.phone1, c.city, c.address, k.balance
+      SELECT k.customer_id, c.customer_id as cust_code, c.name as customer_name, c.relation, c.phone1, c.city, c.address,
+             ROUND(k.balance, 2) as balance
       FROM khata_transactions k
       JOIN customers c ON c.id = k.customer_id
       WHERE k.id IN (
@@ -90,7 +116,7 @@ class KhataRepository extends BaseRepository {
     const db = this.getDb();
     return db.prepare(`
       SELECT c.id as customer_id, c.customer_id as cust_code, c.name as customer_name, c.relation, c.phone1, c.city, c.address,
-             COALESCE(kt.balance, 0) as balance
+             ROUND(COALESCE(kt.balance, 0), 2) as balance
       FROM customers c
       LEFT JOIN (
         SELECT customer_id, balance

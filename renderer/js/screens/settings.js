@@ -440,9 +440,44 @@ const SETTINGS_SCREEN = {
           banner.style.color = '#2ecc71';
           banner.innerHTML = `🚀 <strong>New Update Available: v${this._escape(String(info.latestVersion))}</strong> (Current: v${this._escape(String(info.currentVersion))})<br>
             <span style="font-size:12px;color:var(--text-secondary);">${this._escape(String(info.releaseNotes || 'Bug fixes and improvements.'))}</span><br>
-            <button class="btn btn-sm btn-primary" id="btn-download-update" style="margin-top:8px;font-weight:700;">Download Update</button>`;
-          document.getElementById('btn-download-update')?.addEventListener('click', () => {
+            <div style="display:flex;gap:8px;margin-top:8px;flex-wrap:wrap;">
+              <button class="btn btn-sm btn-primary" id="btn-download-install-update" style="font-weight:700;">Download, Verify & Install</button>
+              <button class="btn btn-sm btn-outline" id="btn-open-release-browser">Open in Browser</button>
+            </div>
+            <div id="update-download-progress" style="margin-top:8px;font-size:12px;"></div>`;
+
+          document.getElementById('btn-open-release-browser')?.addEventListener('click', () => {
             API.invoke('updater:openRelease', info.downloadUrl);
+          });
+
+          document.getElementById('btn-download-install-update')?.addEventListener('click', async () => {
+            const dlBtn = document.getElementById('btn-download-install-update');
+            const progEl = document.getElementById('update-download-progress');
+            if (dlBtn) { dlBtn.disabled = true; dlBtn.textContent = 'Downloading...'; }
+            if (progEl) progEl.textContent = 'Starting verified download...';
+            let unsub = null;
+            if (API.on) {
+              unsub = API.on('updater:progress', (p) => {
+                if (progEl) {
+                  progEl.textContent = p.percent !== null
+                    ? `Downloading update: ${p.percent}% (${(p.downloaded / (1024 * 1024)).toFixed(1)} MB)`
+                    : `Downloading update: ${(p.downloaded / (1024 * 1024)).toFixed(1)} MB`;
+                }
+              });
+            }
+            try {
+              const res = await API.invoke('updater:downloadAndInstall', info);
+              if (res && res.success) {
+                if (progEl) progEl.textContent = `✅ Verified${res.sha512Verified ? ' (SHA-512)' : ''}. Installer launched!`;
+              } else {
+                if (progEl) progEl.textContent = `Download error: ${res?.error || 'Unknown error'}. Use Open in Browser as fallback.`;
+              }
+            } catch (e) {
+              if (progEl) progEl.textContent = `Download error: ${e.message}`;
+            } finally {
+              if (typeof unsub === 'function') unsub();
+              if (dlBtn) { dlBtn.disabled = false; dlBtn.textContent = 'Download, Verify & Install'; }
+            }
           });
         } else if (info && (info.offline || info.timeout)) {
           banner.style.background = 'var(--bg-secondary)';

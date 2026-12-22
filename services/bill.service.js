@@ -221,16 +221,17 @@ class BillService {
         );
       }
 
+      let billPaymentId = null;
       if (paidAmount > 0) {
         const paymentResult = txDb.prepare(`
           INSERT INTO payments (customer_id, user_id, payment_date, amount, payment_method, reference_number, notes, type)
           VALUES (?, ?, ?, ?, ?, ?, ?, 'bill_payment')
         `).run(customerId, userId, billDate, paidAmount, data.payment_method, data.payment_reference || null, data.notes || null);
-        const paymentId = txDb.lastInsertRowid;
+        billPaymentId = txDb.lastInsertRowid;
 
         txDb.prepare(`
           INSERT INTO payment_allocations (payment_id, bill_id, amount) VALUES (?, ?, ?)
-        `).run(paymentId, billId, paidAmount);
+        `).run(billPaymentId, billId, paidAmount);
       }
 
       for (const item of items) {
@@ -249,11 +250,12 @@ class BillService {
         }
       }
 
+      const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
       const currentKhata = txDb.prepare(`
         SELECT COALESCE(balance, 0) as balance FROM khata_transactions WHERE customer_id = ? ORDER BY id DESC LIMIT 1
       `).get(customerId);
-      const khataBefore = currentKhata ? currentKhata.balance : 0;
-      const khataAfterBill = khataBefore + grandTotal;
+      const khataBefore = round2(currentKhata ? currentKhata.balance : 0);
+      const khataAfterBill = round2(khataBefore + grandTotal);
 
       txDb.prepare(`
         INSERT INTO khata_transactions (customer_id, transaction_date, transaction_type, debit, credit, balance, bill_id, user_id, notes)
@@ -261,11 +263,11 @@ class BillService {
       `).run(customerId, billDate, grandTotal, khataAfterBill, billId, userId);
 
       if (paidAmount > 0) {
-        const khataAfterPayment = Math.max(0, khataAfterBill - paidAmount);
+        const khataAfterPayment = round2(khataAfterBill - paidAmount);
         txDb.prepare(`
-          INSERT INTO khata_transactions (customer_id, transaction_date, transaction_type, debit, credit, balance, bill_id, user_id, notes)
-          VALUES (?, ?, 'payment', 0, ?, ?, ?, ?, 'Payment on bill')
-        `).run(customerId, billDate, paidAmount, khataAfterPayment, billId, userId);
+          INSERT INTO khata_transactions (customer_id, transaction_date, transaction_type, debit, credit, balance, payment_id, bill_id, user_id, notes)
+          VALUES (?, ?, 'payment', 0, ?, ?, ?, ?, ?, 'Payment on bill')
+        `).run(customerId, billDate, paidAmount, khataAfterPayment, billPaymentId, billId, userId);
       }
 
       audit.log(userId, 'BILL_CREATED', 'bill', billId, `Created bill ${invoiceNumber} for ₹${grandTotal}`);

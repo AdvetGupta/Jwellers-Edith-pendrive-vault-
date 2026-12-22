@@ -10,6 +10,25 @@ function registerUpdaterIpc() {
     return updaterService.checkForUpdates();
   });
 
+  ipcMain.handle('updater:downloadAndInstall', async (event, releaseInfo = {}) => {
+    try {
+      const dl = await updaterService.downloadAndVerifyUpdate(releaseInfo, (prog) => {
+        try {
+          if (event && event.sender && !event.sender.isDestroyed()) {
+            event.sender.send('updater:progress', prog);
+          }
+        } catch (_) {}
+      });
+      const openErr = await shell.openPath(dl.filePath);
+      if (openErr) {
+        return { success: false, error: openErr, filePath: dl.filePath };
+      }
+      return { success: true, filePath: dl.filePath, sha512Verified: dl.sha512Verified };
+    } catch (err) {
+      return { success: false, error: err.message };
+    }
+  });
+
   ipcMain.handle('updater:openRelease', async (event, url) => {
     if (
       typeof url === 'string' &&

@@ -25,6 +25,62 @@ const {
   atomicWriteBufferSync,
   atomicWriteJsonSync
 } = require('../utils/safe_fs');
+const {
+  isEncryptedBuffer,
+  isEncryptedFile,
+  readEncryptionSalt,
+  createKeyContext,
+  encryptBuffer,
+  decryptBuffer,
+  wipeKey,
+  isValidVaultPayloadFile
+} = require('../security/vault_crypto');
+
+function loadVaultDbBytes(filePath, password = null, providedKeyCtx = null) {
+  if (!fs.existsSync(filePath)) {
+    throw new Error(`Database file not found: ${filePath}`);
+  }
+  const rawBuf = fs.readFileSync(filePath);
+  if (isEncryptedBuffer(rawBuf)) {
+    let keyCtx = providedKeyCtx
+      ? { key: Buffer.from(providedKeyCtx.key), salt: Buffer.from(providedKeyCtx.salt) }
+      : null;
+    if (!keyCtx && password) {
+      keyCtx = createKeyContext(password, readEncryptionSalt(rawBuf));
+    }
+    if (!keyCtx) {
+      const err = new Error(`Database ${path.basename(filePath)} is encrypted. Password is required for sync.`);
+      err.code = 'VAULT_ENCRYPTED';
+      throw err;
+    }
+    try {
+      const plainBuf = decryptBuffer(rawBuf, keyCtx);
+      if (!isValidSqliteBuffer(plainBuf)) {
+        wipeKey(keyCtx);
+        throw new Error(`Decrypted payload from ${filePath} is not a valid SQLite database.`);
+      }
+      return { plainBuf, encrypted: true, keyCtx };
+    } catch (err) {
+      wipeKey(keyCtx);
+      throw err;
+    }
+  }
+
+  if (!isValidSqliteHeader(filePath)) {
+    throw new Error(`Database is missing or corrupted: ${filePath}`);
+  }
+  return { plainBuf: rawBuf, encrypted: false, keyCtx: null };
+}
+
+function resolveConflictAction(table, key, defaultPolicy, conflictDecisions) {
+  if (conflictDecisions && typeof conflictDecisions === 'object') {
+    const exact = conflictDecisions[`${table}:${key}`];
+    if (exact === 'keep_local' || exact === 'keep_remote' || exact === 'skip') {
+      return exact;
+    }
+  }
+  return defaultPolicy || 'skip';
+}
 
 const SYNC_HISTORY_FILE = 'sync_history.json';
 const IGNORED_DIFF_COLS = new Set(['id', 'created_at', 'updated_at', 'migration_batch_id']);
@@ -240,16 +296,19 @@ class VaultSyncService {
     if (path.resolve(localDbPath) === path.resolve(remoteDbPath)) {
       throw new Error('Cannot synchronize a database with itself.');
     }
-    if (!isValidSqliteHeader(localDbPath)) {
-      throw new Error(`Source database is missing or corrupted: ${localDbPath}`);
-    }
-    if (!isValidSqliteHeader(remoteDbPath)) {
-      throw new Error(`Target database is missing or corrupted: ${remoteDbPath}`);
+
+    const localLoaded = loadVaultDbBytes(localDbPath, options.localPassword || options.password || null, options.localKeyCtx || null);
+    let remoteLoaded = null;
+    try {
+      remoteLoaded = loadVaultDbBytes(remoteDbPath, options.remotePassword || options.password || null, options.remoteKeyCtx || null);
+    } catch (err) {
+      wipeKey(localLoaded.keyCtx);
+      throw err;
     }
 
     const SQL = await initSqlJs();
-    const localDb = new SQL.Database(fs.readFileSync(localDbPath));
-    const remoteDb = new SQL.Database(fs.readFileSync(remoteDbPath));
+    const localDb = new SQL.Database(localLoaded.plainBuf);
+    const remoteDb = new SQL.Database(remoteLoaded.plainBuf);
 
     try {
       const localCheck = checkRawIntegrity(localDb);
@@ -374,26 +433,37 @@ class VaultSyncService {
         additionsToLocal: additionsToLocal.slice(0, 200),
         additionsToRemote: additionsToRemote.slice(0, 200),
         conflicts: conflicts.slice(0, 200),
-        deletions: deletions.slice(0, 200)
+        deletions: deletions.slice(0, 200),
+        localEncrypted: localLoaded.encrypted,
+        remoteEncrypted: remoteLoaded.encrypted
       };
     } finally {
       localDb.close();
       remoteDb.close();
+      wipeKey(localLoaded.keyCtx);
+      wipeKey(remoteLoaded.keyCtx);
     }
   }
 
   /**
    * Executes a verified, transactional, idempotent two-way merge between localDbPath and remoteDbPath.
+   * Supports both plaintext and AES-256-GCM encrypted vaults (each side re-encrypted with its own key & fresh IV).
    *
-   * conflictPolicy: 'skip' (default — safest, preserves both sides until manually resolved)
-   *               | 'keep_local'
-   *               | 'keep_remote'
+   * conflictPolicy: 'skip' (default) | 'keep_local' | 'keep_remote'
+   * conflictDecisions: optional per-record map { "<table>:<key>": "skip"|"keep_local"|"keep_remote" }
    */
   async executeSync(localDbPath, remoteDbPath, options = {}) {
     const conflictPolicy = options.conflictPolicy || 'skip';
+    const conflictDecisions = options.conflictDecisions || null;
     const allowCrossVault = !!options.allowCrossVault;
 
-    const preview = await this.previewSync(localDbPath, remoteDbPath, { allowCrossVault });
+    const preview = await this.previewSync(localDbPath, remoteDbPath, {
+      allowCrossVault,
+      localPassword: options.localPassword || options.password || null,
+      remotePassword: options.remotePassword || options.password || null,
+      localKeyCtx: options.localKeyCtx || null,
+      remoteKeyCtx: options.remoteKeyCtx || null
+    });
     if (!preview.compatible) {
       throw new Error(preview.identity.reason || 'Vault identity mismatch.');
     }
@@ -416,15 +486,24 @@ class VaultSyncService {
       throw new Error(`Insufficient space on target drive (${(remoteFree / (1024 * 1024)).toFixed(2)} MB available).`);
     }
 
-    // 1. Mandatory verified pre-sync safety backups of BOTH sides
+    // 1. Mandatory verified pre-sync safety backups of BOTH sides (stays encrypted if source is encrypted!)
     const localBackupsDir = path.join(localDir, 'backups');
     const remoteBackupsDir = path.join(remoteDir, 'backups');
     const localPreBackup = BackupManager.createFileSafetyBackup(localDbPath, localBackupsDir, 'pre_sync_local');
     const remotePreBackup = BackupManager.createFileSafetyBackup(remoteDbPath, remoteBackupsDir, 'pre_sync_remote');
 
+    const localLoaded = loadVaultDbBytes(localDbPath, options.localPassword || options.password || null, options.localKeyCtx || null);
+    let remoteLoaded = null;
+    try {
+      remoteLoaded = loadVaultDbBytes(remoteDbPath, options.remotePassword || options.password || null, options.remoteKeyCtx || null);
+    } catch (err) {
+      wipeKey(localLoaded.keyCtx);
+      throw err;
+    }
+
     const SQL = await initSqlJs();
-    const localDb = new SQL.Database(fs.readFileSync(localDbPath));
-    const remoteDb = new SQL.Database(fs.readFileSync(remoteDbPath));
+    const localDb = new SQL.Database(localLoaded.plainBuf);
+    const remoteDb = new SQL.Database(remoteLoaded.plainBuf);
 
     const stats = {
       addedToLocal: 0,
@@ -467,13 +546,14 @@ class VaultSyncService {
             custIdMap.set(sRow.id, dRow.id);
             const diff = compareRows(dRow, sRow, custCols, new Set(['membership_level_id']));
             if (diff.differingFields.length > 0 || diff.deleteConflict) {
-              if (conflictPolicy === 'keep_remote' && directionLabel === 'toLocal') {
+              const action = resolveConflictAction('customers', k, conflictPolicy, conflictDecisions);
+              if (action === 'keep_remote' && directionLabel === 'toLocal') {
                 updateRowById(dstDb, 'customers', dRow.id, sRow, custCols, new Set(['membership_level_id']));
                 stats.conflictsResolved++;
-              } else if (conflictPolicy === 'keep_local' && directionLabel === 'toRemote') {
+              } else if (action === 'keep_local' && directionLabel === 'toRemote') {
                 updateRowById(dstDb, 'customers', dRow.id, sRow, custCols, new Set(['membership_level_id']));
                 stats.conflictsResolved++;
-              } else if (directionLabel === 'toLocal') {
+              } else if (action === 'skip' && directionLabel === 'toLocal') {
                 stats.conflictsSkipped++;
               }
             }
@@ -621,10 +701,11 @@ class VaultSyncService {
               girviIdMap.set(sRow.id, dRow.id);
               const diff = compareRows(dRow, sRow, girviCols, new Set(['customer_id']));
               if (diff.differingFields.length > 0 || diff.deleteConflict) {
-                if (conflictPolicy === 'keep_remote' && directionLabel === 'toLocal') {
+                const action = resolveConflictAction('girvi_loans', k, conflictPolicy, conflictDecisions);
+                if (action === 'keep_remote' && directionLabel === 'toLocal') {
                   updateRowById(dstDb, 'girvi_loans', dRow.id, sRow, girviCols, new Set(['customer_id']));
                   stats.conflictsResolved++;
-                } else if (conflictPolicy === 'keep_local' && directionLabel === 'toRemote') {
+                } else if (action === 'keep_local' && directionLabel === 'toRemote') {
                   updateRowById(dstDb, 'girvi_loans', dRow.id, sRow, girviCols, new Set(['customer_id']));
                   stats.conflictsResolved++;
                 }
@@ -672,20 +753,23 @@ class VaultSyncService {
         throw new Error(`Post-sync target integrity check failed: ${remoteAfter.integrityCheck}`);
       }
 
-      const localBuf = Buffer.from(localDb.export());
-      const remoteBuf = Buffer.from(remoteDb.export());
+      const localPlainBuf = Buffer.from(localDb.export());
+      const remotePlainBuf = Buffer.from(remoteDb.export());
 
-      const localWrite = atomicWriteBufferSync(localDbPath, localBuf, {
+      const localOutBuf = localLoaded.encrypted ? encryptBuffer(localPlainBuf, localLoaded.keyCtx) : localPlainBuf;
+      const remoteOutBuf = remoteLoaded.encrypted ? encryptBuffer(remotePlainBuf, remoteLoaded.keyCtx) : remotePlainBuf;
+
+      const localWrite = atomicWriteBufferSync(localDbPath, localOutBuf, {
         backupPath: `${localDbPath}.bak`,
-        verifyBuffer: isValidSqliteBuffer,
-        verifyFile: isValidSqliteHeader,
-        shouldBackup: isValidSqliteHeader
+        verifyBuffer: localLoaded.encrypted ? isEncryptedBuffer : isValidSqliteBuffer,
+        verifyFile: localLoaded.encrypted ? isEncryptedFile : isValidSqliteHeader,
+        shouldBackup: isValidVaultPayloadFile
       });
-      const remoteWrite = atomicWriteBufferSync(remoteDbPath, remoteBuf, {
+      const remoteWrite = atomicWriteBufferSync(remoteDbPath, remoteOutBuf, {
         backupPath: `${remoteDbPath}.bak`,
-        verifyBuffer: isValidSqliteBuffer,
-        verifyFile: isValidSqliteHeader,
-        shouldBackup: isValidSqliteHeader
+        verifyBuffer: remoteLoaded.encrypted ? isEncryptedBuffer : isValidSqliteBuffer,
+        verifyFile: remoteLoaded.encrypted ? isEncryptedFile : isValidSqliteHeader,
+        shouldBackup: isValidVaultPayloadFile
       });
 
       const syncRecord = {
@@ -693,6 +777,8 @@ class VaultSyncService {
         timestamp: new Date().toISOString(),
         conflictPolicy,
         stats,
+        localEncrypted: localLoaded.encrypted,
+        remoteEncrypted: remoteLoaded.encrypted,
         localSha256: localWrite.sha256,
         remoteSha256: remoteWrite.sha256,
         localPreBackup: localPreBackup ? localPreBackup.path : null,
@@ -712,6 +798,8 @@ class VaultSyncService {
     } finally {
       try { localDb.close(); } catch (_) {}
       try { remoteDb.close(); } catch (_) {}
+      wipeKey(localLoaded.keyCtx);
+      wipeKey(remoteLoaded.keyCtx);
     }
   }
 

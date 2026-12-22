@@ -15,8 +15,12 @@ class ReportService {
     const totalCustomers = db.prepare(`SELECT COUNT(*) as count FROM customers WHERE is_deleted = 0`).get().count;
 
     const outstandingKhata = db.prepare(`
-      SELECT COALESCE(SUM(balance), 0) as total FROM khata_transactions
-      WHERE id IN (SELECT MAX(id) FROM khata_transactions GROUP BY customer_id)
+      SELECT ROUND(COALESCE(SUM(k.balance), 0), 2) as total
+      FROM khata_transactions k
+      JOIN customers c ON c.id = k.customer_id
+      WHERE k.id IN (SELECT MAX(id) FROM khata_transactions GROUP BY customer_id)
+        AND k.balance > 0
+        AND c.is_deleted = 0
     `).get().total;
 
     const lowStock = db.prepare(`

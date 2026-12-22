@@ -262,8 +262,8 @@ const DASHBOARD_SCREEN = {
 
     switch (this._currentSection) {
       case 'vault':
-        area.innerHTML = await VAULT_SCREEN.render();
-        await VAULT_SCREEN.init();
+        area.innerHTML = BACKUP_SCREEN.render();
+        await BACKUP_SCREEN.init();
         break;
       case 'customers':
         area.innerHTML = await CUSTOMER_SCREEN.render();

@@ -160,7 +160,7 @@ function registerVaultIpc() {
     }
   });
 
-  // Preview two-way sync between active vault and another drive's vault
+  // Preview two-way sync between active vault and another drive's vault (supports encrypted drives!)
   ipcMain.handle('vault:syncPreview', async (event, payload = {}) => {
     try {
       const state = usbVaultService.getVaultState();
@@ -170,14 +170,19 @@ function registerVaultIpc() {
       const activeDbPath = path.join(state.vaultDir, 'jwellers_edith.db');
       const targetDbPath = resolveTargetDbPath(payload.targetDrive || payload.targetDbPath);
 
-      // Flush latest in-memory edits to disk before diffing
       const db = connection.getDb();
       if (db && typeof db.flushSync === 'function') {
         db.flushSync({ strict: true });
       }
 
+      const localKeyCtx = db && db._encryptionKeyCtx
+        ? { key: Buffer.from(db._encryptionKeyCtx.key), salt: Buffer.from(db._encryptionKeyCtx.salt) }
+        : null;
+
       const preview = await vaultSyncService.previewSync(activeDbPath, targetDbPath, {
-        allowCrossVault: !!payload.allowCrossVault
+        allowCrossVault: !!payload.allowCrossVault,
+        localKeyCtx,
+        remotePassword: payload.remotePassword || null
       });
       return { success: true, preview };
     } catch (err) {
@@ -185,7 +190,7 @@ function registerVaultIpc() {
     }
   });
 
-  // Execute transactional two-way sync with pre-sync safety backups
+  // Execute transactional two-way sync with pre-sync safety backups & per-record conflict decisions
   ipcMain.handle('vault:syncExecute', async (event, payload = {}) => {
     const state = usbVaultService.getVaultState();
     if (state.isLocked || !state.vaultDir) {
@@ -193,6 +198,7 @@ function registerVaultIpc() {
     }
     const activeDbPath = path.join(state.vaultDir, 'jwellers_edith.db');
     let reopened = false;
+    let savedKeyCtx = null;
 
     try {
       const targetDbPath = resolveTargetDbPath(payload.targetDrive || payload.targetDbPath);
@@ -200,19 +206,29 @@ function registerVaultIpc() {
         throw new Error(`No vault database found at ${targetDbPath}. Create a mirror copy first.`);
       }
 
-      // Strictly flush & close active DB so merge operates cleanly on disk
       const db = connection.getDb();
       if (db && typeof db.flushSync === 'function') {
         db.flushSync({ strict: true });
+      }
+      // Clone encryption key context before close() wipes the active one
+      if (db && db._encryptionKeyCtx) {
+        savedKeyCtx = {
+          key: Buffer.from(db._encryptionKeyCtx.key),
+          salt: Buffer.from(db._encryptionKeyCtx.salt)
+        };
       }
       connection.close();
 
       const result = await vaultSyncService.executeSync(activeDbPath, targetDbPath, {
         conflictPolicy: payload.conflictPolicy || 'skip',
-        allowCrossVault: !!payload.allowCrossVault
+        conflictDecisions: payload.conflictDecisions || null,
+        allowCrossVault: !!payload.allowCrossVault,
+        localKeyCtx: savedKeyCtx,
+        remotePassword: payload.remotePassword || null
       });
 
-      await connection.open(activeDbPath);
+      await connection.open(activeDbPath, savedKeyCtx ? { encryptionKeyCtx: savedKeyCtx } : {});
+      savedKeyCtx = null; // ownership transferred to live DB
       reopened = true;
       usbVaultService.lastSyncAt = result.timestamp;
       usbVaultService.lastIntegrity = connection.getDb().checkIntegrity();
@@ -221,7 +237,14 @@ function registerVaultIpc() {
       return { success: true, result, state: usbVaultService.getVaultState() };
     } catch (err) {
       if (!reopened) {
-        try { await connection.open(activeDbPath); } catch (_) {}
+        try {
+          await connection.open(activeDbPath, savedKeyCtx ? { encryptionKeyCtx: savedKeyCtx } : {});
+          savedKeyCtx = null;
+        } catch (_) {}
+      }
+      if (savedKeyCtx) {
+        savedKeyCtx.key.fill(0);
+        savedKeyCtx.salt.fill(0);
       }
       return { success: false, error: err.message };
     }

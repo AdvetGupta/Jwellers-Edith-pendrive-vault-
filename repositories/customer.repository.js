@@ -145,27 +145,31 @@ class CustomerRepository extends BaseRepository {
       WHERE customer_id = ? ORDER BY id DESC LIMIT 1
     `).get(customerId);
 
-    const openingDues = khataStats ? khataStats.opening_dues : 0;
-    const billDues = khataStats ? khataStats.bill_dues : 0;
-    const receivedDues = khataStats ? khataStats.received_dues : 0;
-    const advanceDeposit = khataStats ? khataStats.advance_deposit : 0;
-    const adjDebit = khataStats ? khataStats.adjustment_debit : 0;
+    const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
+    const openingDues = round2(khataStats ? khataStats.opening_dues : 0);
+    const billDues = round2(khataStats ? khataStats.bill_dues : 0);
+    const receivedDues = round2(khataStats ? khataStats.received_dues : 0);
+    const advanceDeposit = round2(khataStats ? khataStats.advance_deposit : 0);
+    const adjDebit = round2(khataStats ? khataStats.adjustment_debit : 0);
 
-    // Dues strictly from purchases + opening balance - received payments
-    const rawPendingDues = (openingDues + billDues + adjDebit) - receivedDues;
+    // Dues strictly from purchases + opening balance + debit adjustments - received payments/credit adjustments
+    const rawPendingDues = round2((openingDues + billDues + adjDebit) - receivedDues);
     const pendingDues = Math.max(0, rawPendingDues);
+    const creditBalance = Math.max(0, round2(-rawPendingDues));
 
     return {
       ...customer,
       total_bills: totals.total_bills,
-      total_purchases: totals.total_purchases,
-      total_paid: totals.total_paid,
-      total_pending: totals.total_pending,
-      khata_balance: khataBalance ? khataBalance.balance : 0,
+      total_purchases: round2(totals.total_purchases),
+      total_paid: round2(totals.total_paid),
+      total_pending: round2(totals.total_pending),
+      khata_balance: round2(khataBalance ? khataBalance.balance : 0),
       opening_dues: openingDues,
       bill_dues: billDues,
       received_dues: receivedDues,
+      adjustment_debit: adjDebit,
       pending_dues: pendingDues,
+      credit_balance: creditBalance,
       advance_deposit: advanceDeposit,
       last_purchase_date: totals.last_purchase_date
     };

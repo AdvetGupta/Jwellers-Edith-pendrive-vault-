@@ -3,7 +3,10 @@
  *
  * Safely inspects active DB, rolling .bak backups, manifest-verified snapshots,
  * orphaned temporary files, and legacy ledger_snapshot.json exports.
- * Always archives the current DB before restoring.
+ * Supports:
+ *   --password=<pw>           Decrypt & run PRAGMA integrity_check on encrypted DB/.bak
+ *   --import-snapshot=<path>  Safely import missing records from ledger_snapshot.json
+ * Always archives/backs up the current DB before restoring or importing.
  */
 const fs = require('fs');
 const path = require('path');
@@ -15,17 +18,58 @@ const {
   cleanupOrphanedTempFiles,
   sha256File
 } = require('../utils/safe_fs');
+const {
+  isEncryptedFile,
+  isValidVaultPayloadFile,
+  readEncryptionSalt,
+  createKeyContext,
+  encryptBuffer,
+  decryptBuffer,
+  wipeKey
+} = require('../security/vault_crypto');
 
-async function inspectDb(filePath) {
+async function inspectDb(filePath, password = null) {
   if (!fs.existsSync(filePath)) return null;
-  const headerValid = isValidSqliteHeader(filePath);
   const size = fs.statSync(filePath).size;
-  if (!headerValid) {
-    return { path: filePath, size, headerValid: false, integrityCheck: 'invalid_header', customers: 0, bills: 0, girviLoans: 0, khata: 0 };
+  const encrypted = isEncryptedFile(filePath);
+
+  if (encrypted && !password) {
+    return {
+      path: filePath,
+      size,
+      sha256: sha256File(filePath),
+      encrypted: true,
+      headerValid: true,
+      integrityCheck: 'encrypted_locked (pass --password=<pw> to inspect)',
+      customers: 0,
+      bills: 0,
+      girviLoans: 0,
+      khata: 0
+    };
+  }
+
+  let buffer = fs.readFileSync(filePath);
+  if (encrypted) {
+    try {
+      buffer = decryptBuffer(buffer, password);
+    } catch (err) {
+      return {
+        path: filePath,
+        size,
+        encrypted: true,
+        headerValid: false,
+        integrityCheck: 'decrypt_failed: ' + err.message,
+        customers: 0,
+        bills: 0,
+        girviLoans: 0,
+        khata: 0
+      };
+    }
+  } else if (!isValidSqliteHeader(filePath)) {
+    return { path: filePath, size, encrypted: false, headerValid: false, integrityCheck: 'invalid_header', customers: 0, bills: 0, girviLoans: 0, khata: 0 };
   }
 
   const SQL = await initSqlJs();
-  const buffer = fs.readFileSync(filePath);
   const db = new SQL.Database(buffer);
 
   const getCount = (table) => {
@@ -50,6 +94,7 @@ async function inspectDb(filePath) {
     path: filePath,
     size,
     sha256: sha256File(filePath),
+    encrypted,
     headerValid: true,
     integrityCheck,
     customers: getCount('customers'),
@@ -83,7 +128,126 @@ function inspectLedgerSnapshot(searchRoots) {
   return candidates;
 }
 
-async function runRecovery(customDbPath = null) {
+/**
+ * Safely imports missing customers, bills, and girvi_loans from ledger_snapshot.json into dbPath.
+ * Creates a verified safety backup first, skips existing IDs (idempotent), and verifies integrity.
+ */
+async function importLedgerSnapshot(dbPath, snapshotPath, password = null) {
+  if (!fs.existsSync(dbPath)) throw new Error(`Database not found: ${dbPath}`);
+  if (!fs.existsSync(snapshotPath)) throw new Error(`Snapshot file not found: ${snapshotPath}`);
+
+  const snapshot = JSON.parse(fs.readFileSync(snapshotPath, 'utf8'));
+  const vaultDir = path.dirname(dbPath);
+  const safetyBackup = BackupManager.createFileSafetyBackup(dbPath, path.join(vaultDir, 'backups'), 'pre_snapshot_import');
+
+  const rawBuf = fs.readFileSync(dbPath);
+  const encrypted = isEncryptedFile(dbPath);
+  let keyCtx = null;
+  let plainBuf = rawBuf;
+
+  if (encrypted) {
+    if (!password) throw new Error('Password is required to import snapshot into an encrypted database.');
+    keyCtx = createKeyContext(password, readEncryptionSalt(rawBuf));
+    plainBuf = decryptBuffer(rawBuf, keyCtx);
+  }
+
+  const SQL = await initSqlJs();
+  const db = new SQL.Database(plainBuf);
+  const imported = { customers: 0, bills: 0, girviLoans: 0 };
+
+  const getCols = (table) => {
+    const out = [];
+    const st = db.prepare(`PRAGMA table_info(${table})`);
+    while (st.step()) out.push(st.getAsObject().name);
+    st.free();
+    return out;
+  };
+  const getOne = (sql, params = []) => {
+    const st = db.prepare(sql);
+    if (params.length) st.bind(params);
+    const r = st.step() ? st.getAsObject() : null;
+    st.free();
+    return r;
+  };
+  const insertGeneric = (table, row, cols) => {
+    const useCols = cols.filter(c => c !== 'id' && Object.prototype.hasOwnProperty.call(row, c));
+    const st = db.prepare(`INSERT INTO ${table} (${useCols.join(', ')}) VALUES (${useCols.map(() => '?').join(', ')})`);
+    st.bind(useCols.map(c => (row[c] === undefined ? null : row[c])));
+    st.step();
+    st.free();
+  };
+
+  try {
+    db.exec('PRAGMA foreign_keys = ON');
+    db.exec('BEGIN IMMEDIATE TRANSACTION');
+
+    const custCols = getCols('customers');
+    const custIdMap = new Map();
+    for (const c of (Array.isArray(snapshot.customers) ? snapshot.customers : [])) {
+      if (!c.customer_id) continue;
+      const existing = getOne('SELECT id FROM customers WHERE customer_id = ?', [c.customer_id]);
+      if (existing) {
+        custIdMap.set(c.customer_id, existing.id);
+      } else {
+        insertGeneric('customers', c, custCols);
+        const row = getOne('SELECT id FROM customers WHERE customer_id = ?', [c.customer_id]);
+        if (row) custIdMap.set(c.customer_id, row.id);
+        imported.customers++;
+      }
+    }
+
+    const defaultUser = getOne('SELECT id FROM users ORDER BY id ASC LIMIT 1');
+    const billCols = getCols('bills');
+    for (const b of (Array.isArray(snapshot.bills) ? snapshot.bills : [])) {
+      if (!b.invoice_number || !defaultUser) continue;
+      if (getOne('SELECT id FROM bills WHERE invoice_number = ?', [b.invoice_number])) continue;
+      const mappedCust = custIdMap.get(b.customer_code || b.customer_id_code) || (b.customer_id ? getOne('SELECT id FROM customers WHERE id = ?', [b.customer_id])?.id : null);
+      if (!mappedCust) continue;
+      insertGeneric('bills', { ...b, customer_id: mappedCust, user_id: defaultUser.id }, billCols);
+      imported.bills++;
+    }
+
+    const girviCols = getCols('girvi_loans');
+    for (const g of (Array.isArray(snapshot.girvi_loans) ? snapshot.girvi_loans : [])) {
+      if (!g.uuid && !g.loan_number) continue;
+      const dup = g.uuid
+        ? getOne('SELECT id FROM girvi_loans WHERE uuid = ?', [g.uuid])
+        : getOne('SELECT id FROM girvi_loans WHERE loan_number = ?', [g.loan_number]);
+      if (dup) continue;
+      const mappedCust = g.customer_code ? (custIdMap.get(g.customer_code) || null) : null;
+      insertGeneric('girvi_loans', { ...g, customer_id: mappedCust }, girviCols);
+      imported.girviLoans++;
+    }
+
+    db.exec('COMMIT');
+
+    const ic = db.exec('PRAGMA integrity_check')[0]?.values?.[0]?.[0];
+    if (ic !== 'ok') throw new Error(`Post-import integrity check failed: ${ic}`);
+
+    const outPlain = Buffer.from(db.export());
+    const outFinal = encrypted ? encryptBuffer(outPlain, keyCtx) : outPlain;
+    atomicWriteBufferSync(dbPath, outFinal, {
+      backupPath: `${dbPath}.bak`,
+      verifyFile: isValidVaultPayloadFile,
+      shouldBackup: isValidVaultPayloadFile
+    });
+
+    return {
+      success: true,
+      imported,
+      safetyBackupPath: safetyBackup ? safetyBackup.path : null
+    };
+  } catch (err) {
+    try { db.exec('ROLLBACK'); } catch (_) {}
+    throw err;
+  } finally {
+    db.close();
+    wipeKey(keyCtx);
+  }
+}
+
+async function runRecovery(customDbPath = null, options = {}) {
+  const password = options.password || process.env.JE_VAULT_PASSWORD || null;
   console.log('========================================================');
   console.log('  JWELLERS EDITH — DATABASE INTEGRITY & RECOVERY HELPER');
   console.log('========================================================\n');
@@ -106,6 +270,12 @@ async function runRecovery(customDbPath = null) {
     return { found: false };
   }
 
+  if (options.importSnapshotPath) {
+    const res = await importLedgerSnapshot(activeDb, options.importSnapshotPath, password);
+    console.log(`Snapshot imported safely: +${res.imported.customers} customers, +${res.imported.bills} bills, +${res.imported.girviLoans} girvi.`);
+    return { found: true, snapshotImported: true, ...res };
+  }
+
   const vaultDir = path.dirname(activeDb);
   const cleanup = cleanupOrphanedTempFiles(vaultDir, { remove: false });
   if (cleanup.found.length > 0) {
@@ -115,8 +285,9 @@ async function runRecovery(customDbPath = null) {
   }
 
   console.log(`Active Database: ${activeDb}`);
-  const activeInfo = await inspectDb(activeDb);
+  const activeInfo = await inspectDb(activeDb, password);
   console.log(`  - Size:      ${(activeInfo.size / 1024).toFixed(1)} KB`);
+  console.log(`  - Encrypted: ${activeInfo.encrypted ? 'Yes (AES-256-GCM)' : 'No'}`);
   console.log(`  - Integrity: ${activeInfo.integrityCheck}`);
   console.log(`  - Customers: ${activeInfo.customers}`);
   console.log(`  - Bills:     ${activeInfo.bills}`);
@@ -125,14 +296,14 @@ async function runRecovery(customDbPath = null) {
   const bakFile = `${activeDb}.bak`;
   if (fs.existsSync(bakFile)) {
     console.log(`Found Rolling Backup (.bak): ${bakFile}`);
-    const bakInfo = await inspectDb(bakFile);
+    const bakInfo = await inspectDb(bakFile, password);
     console.log(`  - Size:      ${(bakInfo.size / 1024).toFixed(1)} KB`);
     console.log(`  - Integrity: ${bakInfo.integrityCheck}`);
     console.log(`  - Customers: ${bakInfo.customers}`);
     console.log(`  - Bills:     ${bakInfo.bills}`);
     console.log(`  - Girvi:     ${bakInfo.girviLoans}\n`);
 
-    const activeCorrupt = !activeInfo.headerValid || activeInfo.integrityCheck !== 'ok';
+    const activeCorrupt = !activeInfo.headerValid || (activeInfo.integrityCheck !== 'ok' && !activeInfo.integrityCheck.startsWith('encrypted_locked'));
     const bakValid = bakInfo.headerValid && bakInfo.integrityCheck === 'ok';
     const bakHasMore = bakInfo.customers > activeInfo.customers || bakInfo.bills > activeInfo.bills || bakInfo.girviLoans > activeInfo.girviLoans;
 
@@ -143,21 +314,19 @@ async function runRecovery(customDbPath = null) {
       );
       const archivePath = `${activeDb}.corrupted_${Date.now()}`;
       fs.copyFileSync(activeDb, archivePath);
-      atomicWriteBufferSync(activeDb, fs.readFileSync(bakFile), { verifyFile: isValidSqliteHeader });
+      atomicWriteBufferSync(activeDb, fs.readFileSync(bakFile), { verifyFile: isValidVaultPayloadFile });
       console.log(`  Archived old DB to: ${archivePath}`);
       console.log('  Restored database from verified .bak copy.');
       return { found: true, restored: true, from: bakFile, archived: archivePath };
     }
   }
 
-  // Check manifest-verified historical backups
   const bm = new BackupManager();
   const latest = bm.findLatestValidBackup(vaultDir);
   if (latest) {
     console.log(`Latest verified snapshot: ${latest.path} (${latest.createdAt})`);
   }
 
-  // Check ledger_snapshot.json fallback
   const snapshotRoots = 'DEFGHIJKLMNOPQRSTUVWXYZ'.split('').map(d => `${d}:\\`);
   snapshotRoots.push(path.dirname(vaultDir));
   const snapshots = inspectLedgerSnapshot(snapshotRoots);
@@ -174,7 +343,16 @@ async function runRecovery(customDbPath = null) {
 }
 
 if (require.main === module) {
-  runRecovery(process.argv[2] || null).catch(err => console.error('Recovery error:', err));
+  const args = process.argv.slice(2);
+  let customPath = null;
+  let password = null;
+  let importSnapshotPath = null;
+  for (const a of args) {
+    if (a.startsWith('--password=')) password = a.slice('--password='.length);
+    else if (a.startsWith('--import-snapshot=')) importSnapshotPath = a.slice('--import-snapshot='.length);
+    else if (!customPath) customPath = a;
+  }
+  runRecovery(customPath, { password, importSnapshotPath }).catch(err => console.error('Recovery error:', err));
 }
 
-module.exports = { inspectDb, inspectLedgerSnapshot, runRecovery };
+module.exports = { inspectDb, inspectLedgerSnapshot, importLedgerSnapshot, runRecovery };

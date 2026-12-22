@@ -69,6 +69,7 @@ const BACKUP_SCREEN = {
             <button class="btn btn-sm btn-outline" id="btn-vault-integrity" style="font-weight:600;">
               🔍 Verify Integrity
             </button>
+            <input type="password" id="sync-remote-password" placeholder="2nd drive password (if encrypted)" style="min-width:190px;background:var(--bg-card);color:var(--text);border:1px solid var(--border);border-radius:6px;padding:5px 8px;font-size:12px;">
           </div>
           <div id="storage-sync-result" style="display:none;padding:12px 14px;background:var(--bg-secondary);border:1px solid var(--border);border-radius:8px;font-size:13px;"></div>
 
@@ -401,10 +402,11 @@ const BACKUP_SCREEN = {
       return;
     }
 
+    const remotePassword = document.getElementById('sync-remote-password')?.value || null;
     const btn = document.getElementById('btn-sync-preview');
     if (btn) { btn.disabled = true; btn.textContent = 'Scanning...'; }
     try {
-      const res = await API.invoke('vault:syncPreview', { targetDrive });
+      const res = await API.invoke('vault:syncPreview', { targetDrive, remotePassword });
       if (!resultBox) return;
       resultBox.style.display = 'block';
       if (!res || !res.success) {
@@ -417,6 +419,26 @@ const BACKUP_SCREEN = {
         resultBox.innerHTML = `<div style="color:#e74c3c;">⚠️ ${this._escape(p.identity.reason || 'Incompatible vaults')}</div>`;
         return;
       }
+
+      const conflictRowsHtml = (p.conflicts || []).map((c, idx) => {
+        const cid = `${c.table}:${c.key}`;
+        const diffs = (c.differingFields || [])
+          .map(d => `${this._escape(d.field)}: <strong>${this._escape(String(d.localValue ?? ''))}</strong> vs <strong>${this._escape(String(d.remoteValue ?? ''))}</strong>`)
+          .join(' • ');
+        return `
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding:6px 8px;margin-top:6px;background:var(--bg-card);border:1px solid var(--border);border-radius:6px;flex-wrap:wrap;">
+            <div style="font-size:11px;flex:1;min-width:180px;">
+              <strong>${this._escape(c.table)}</strong> (${this._escape(c.key)})${c.deleteConflict ? ' <span style="color:#e74c3c;font-weight:700;">[DELETE CONFLICT]</span>' : ''}
+              <div style="color:var(--text-secondary);margin-top:2px;">${diffs || 'Record state differs'}</div>
+            </div>
+            <select class="sync-conflict-item-select" data-conflict-id="${this._escape(cid)}" style="background:var(--bg-secondary);color:var(--text);border:1px solid var(--border);border-radius:4px;padding:4px 6px;font-size:11px;">
+              <option value="skip">Skip</option>
+              <option value="keep_local">Keep Active</option>
+              <option value="keep_remote">Keep ${this._escape(targetDrive)}</option>
+            </select>
+          </div>`;
+      }).join('');
+
       resultBox.innerHTML = `
         <div style="font-weight:700;margin-bottom:6px;">Two-Way Sync Preview (Active ↔ ${this._escape(targetDrive)})</div>
         <div style="font-size:12px;color:var(--text-secondary);margin-bottom:10px;">
@@ -425,13 +447,14 @@ const BACKUP_SCREEN = {
           Conflicts: <strong>${s.conflicts}</strong> •
           Deletion tombstones: <strong>${s.deletions}</strong>
         </div>
+        ${conflictRowsHtml ? `<div style="margin-bottom:10px;"><div style="font-size:12px;font-weight:600;margin-bottom:4px;">Resolve Conflicts (Per Record):</div>${conflictRowsHtml}</div>` : ''}
         ${s.totalChanges === 0
           ? '<div style="color:#27ae60;font-weight:600;">✅ Both drives are already in sync.</div>'
           : `<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
               <select id="select-sync-conflict-policy" style="background:var(--bg-card);color:var(--text);border:1px solid var(--border);border-radius:6px;padding:5px 8px;font-size:12px;">
-                <option value="skip">Conflicts: Skip (Keep both unchanged)</option>
-                <option value="keep_local">Conflicts: Keep Active Drive</option>
-                <option value="keep_remote">Conflicts: Keep ${this._escape(targetDrive)}</option>
+                <option value="skip">Default: Skip Unresolved</option>
+                <option value="keep_local">Default: Keep Active Drive</option>
+                <option value="keep_remote">Default: Keep ${this._escape(targetDrive)}</option>
               </select>
               <button class="btn btn-sm btn-primary" id="btn-sync-commit" style="font-weight:700;">✅ Commit Verified Sync</button>
             </div>`
@@ -439,10 +462,19 @@ const BACKUP_SCREEN = {
 
       document.getElementById('btn-sync-commit')?.addEventListener('click', async () => {
         const policy = document.getElementById('select-sync-conflict-policy')?.value || 'skip';
+        const conflictDecisions = {};
+        document.querySelectorAll('.sync-conflict-item-select').forEach(el => {
+          conflictDecisions[el.dataset.conflictId] = el.value;
+        });
         if (!confirm('Create pre-sync safety backups on both drives and run verified two-way merge?')) return;
         const commitBtn = document.getElementById('btn-sync-commit');
         if (commitBtn) { commitBtn.disabled = true; commitBtn.textContent = 'Syncing...'; }
-        const execRes = await API.invoke('vault:syncExecute', { targetDrive, conflictPolicy: policy });
+        const execRes = await API.invoke('vault:syncExecute', {
+          targetDrive,
+          remotePassword,
+          conflictPolicy: policy,
+          conflictDecisions
+        });
         if (execRes && execRes.success) {
           const st = execRes.result.stats;
           Toast.success(`Sync complete! +${st.addedToLocal} local, +${st.addedToRemote} remote, ${st.conflictsSkipped} skipped.`);

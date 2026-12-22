@@ -327,7 +327,7 @@ const AUTH_SCREEN = {
       btn.textContent = 'Creating...';
 
       try {
-        const result = await API.invoke('admin:createOwner', { displayName: name, username, password, phone: phone || undefined, referenceCode: '15112006' });
+        const result = await API.invoke('admin:createOwner', { displayName: name, username, password, phone: phone || undefined });
         const wantEncrypt = document.getElementById('owner-encrypt-drive')?.checked;
         if (wantEncrypt) {
           const encRes = await API.invoke('vault:enableEncryption', { password });

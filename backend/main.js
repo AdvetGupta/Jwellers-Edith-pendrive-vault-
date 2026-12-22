@@ -177,11 +177,19 @@ if (process.versions && process.versions.electron) {
       start();
     });
 
-    app.on('will-quit', () => {
-      if (globalShortcut) globalShortcut.unregisterAll();
-      usbVaultService.stopWatcher();
-      usbVaultService.unmountVault({ emergency: false, reason: 'Application quit' });
-      cleanupZeroTraceOnExit();
+    let isQuitting = false;
+    app.on('before-quit', async (event) => {
+      if (isQuitting) return;
+      event.preventDefault();
+      isQuitting = true;
+      try {
+        if (globalShortcut) globalShortcut.unregisterAll();
+        usbVaultService.stopWatcher();
+        await usbVaultService.unmountVault({ emergency: false, reason: 'Application quit' });
+        cleanupZeroTraceOnExit();
+        logger.close();
+      } catch (_) {}
+      app.quit();
     });
 
     app.on('window-all-closed', () => {

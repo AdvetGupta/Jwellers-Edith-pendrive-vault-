@@ -65,6 +65,14 @@ async function initialize(databasePath) {
     console.log(migrationResult.message);
   }
 
+  // Keep app_settings.schema_version in sync with highest applied migration version
+  try {
+    const maxMig = db.prepare('SELECT MAX(version) as v FROM schema_migrations WHERE success = 1').get();
+    if (maxMig && maxMig.v) {
+      db.prepare('UPDATE app_settings SET schema_version = ? WHERE id = 1').run(Number(maxMig.v));
+    }
+  } catch (_) {}
+
   // Ensure interest_type column exists in girvi_loans
   try {
     const tableInfo = db.pragma('table_info(girvi_loans)');
