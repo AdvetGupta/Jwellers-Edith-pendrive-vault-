@@ -1,5 +1,5 @@
 const { AppError, ERROR_CODES } = require('../errors/app-error');
-const { hashPassword, verifyPassword } = require('../security/password');
+const { hashPassword, verifyPassword, needsRehash } = require('../security/password');
 const { createSession, getSession, destroySession, getCurrentUserId } = require('../security/session');
 const { userRepository } = require('../repositories');
 const { getDb } = require('../database/connection');
@@ -32,6 +32,15 @@ class AuthService {
     } catch (err) {
       if (err.code === ERROR_CODES.AUTHENTICATION_ERROR) throw err;
       throw AppError.authentication('Invalid username or password');
+    }
+
+    // Transparently upgrade legacy SHA-256 hashes to salted scrypt on successful login
+    if (needsRehash(user.password_hash)) {
+      try {
+        userRepository.updatePassword(user.id, hashPassword(password));
+      } catch (err) {
+        logger.warn(`Password rehash notice for user ${user.id}: ${err.message}`);
+      }
     }
 
     const roleName = getDb().prepare('SELECT name FROM roles WHERE id = ?').get(user.role_id)?.name;

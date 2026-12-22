@@ -130,7 +130,7 @@ class BaseRepository {
 
   paginate(options = {}) {
     const page = Math.max(1, parseInt(options.page, 10) || 1);
-    const pageSize = Math.min(200, Math.max(1, parseInt(options.pageSize, 10) || 50));
+    const pageSize = Math.min(100000, Math.max(1, parseInt(options.pageSize, 10) || 50));
     const offset = (page - 1) * pageSize;
 
     const total = this.count(options);

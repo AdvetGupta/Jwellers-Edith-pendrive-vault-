@@ -116,6 +116,15 @@ async function start() {
     }
   });
 
+  usbVaultService.on('vault:needsPassword', (state) => {
+    logger.info(`[Main] Encrypted vault waiting for unlock on drive ${state.driveLetter}`);
+    if (mainWindow && mainWindow.webContents) {
+      mainWindow.setTitle('Jwellers Edith');
+      mainWindow.webContents.send('vault:needsPassword', state);
+      mainWindow.webContents.send('vault:statusChange', state);
+    }
+  });
+
   usbVaultService.on('vault:disconnected', (info) => {
     logger.warn(`[Main] Vault disconnected: ${info.reason}`);
     if (mainWindow && mainWindow.webContents) {

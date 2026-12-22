@@ -22,12 +22,16 @@ const SETTINGS_SCREEN = {
 
   async _load() {
     try {
-      const [settings, appSettings] = await Promise.all([
+      const [settings, appSettings, version, backups] = await Promise.all([
         API.invoke('settings:get'),
-        API.invoke('settings:getAppSettings')
+        API.invoke('settings:getAppSettings'),
+        API.invoke('updater:getVersion').catch(() => '2.0.0'),
+        API.invoke('backup:list', { limit: 200 }).catch(() => [])
       ]);
       this._settings = settings || {};
       this._appSettings = appSettings || {};
+      this._appVersion = version || '2.0.0';
+      this._backupCount = Array.isArray(backups) ? backups.length : 0;
       this._renderTabs();
     } catch (err) {
       document.getElementById('settings-content').innerHTML = `
@@ -70,6 +74,7 @@ const SETTINGS_SCREEN = {
 
     this._bindFormEvents();
     this._bindDiagnosticsEvents();
+    this._bindAboutEvents();
   },
 
   _renderTabContent() {
@@ -102,7 +107,7 @@ const SETTINGS_SCREEN = {
       <div class="settings-card">
         <h3>🔍 Database Health & Integrity Diagnostic</h3>
         <p class="text-muted" style="font-size:13px;margin-bottom:16px;">
-          Run an automated scan of the active Hardware Vault database to verify customer counts, index health, and table references.
+          Run an automated scan of the active database to verify customer counts, index health, and table references.
         </p>
         <button class="btn btn-primary" id="run-integrity-check-btn">🔍 Run Integrity Check</button>
         <div id="diagnostics-result" style="margin-top:16px;"></div>
@@ -111,17 +116,24 @@ const SETTINGS_SCREEN = {
   },
 
   _renderAbout() {
+    const version = this._appVersion || '2.0.0';
     return `
       <div class="about-section">
         <div class="about-logo">JE</div>
         <h2 class="about-name">Jwellers Edith</h2>
-        <p class="about-version">Version 1.3.0</p>
+        <p class="about-version" id="about-app-version">Version ${this._escape(version)}</p>
         <p class="about-creator">by AD's Creation</p>
         <p class="about-desc">Professional Jewellery Shop Management Software</p>
         <div class="about-info">
           <div class="about-row"><span>Database Schema</span><span>v${this._escape(String(this._appSettings?.schema_version || '1'))}</span></div>
           <div class="about-row"><span>Database Created</span><span>${this._escape(this._appSettings?.db_created_at ? new Date(this._appSettings.db_created_at).toLocaleDateString() : '--')}</span></div>
-          <div class="about-row"><span>Backup Count</span><span>Loading...</span></div>
+          <div class="about-row"><span>Backup Count</span><span id="about-backup-count">${this._backupCount !== undefined ? this._backupCount : 'Loading...'}</span></div>
+        </div>
+        <div style="margin-top:20px;">
+          <button class="btn btn-primary" id="btn-check-updates" style="font-weight:700;">
+            🔄 Check for Updates
+          </button>
+          <div id="update-status-banner" style="display:none;margin-top:14px;padding:12px 14px;border-radius:8px;font-size:13px;text-align:left;"></div>
         </div>
       </div>`;
   },
@@ -406,8 +418,60 @@ const SETTINGS_SCREEN = {
         if (typeof Toast !== 'undefined') Toast.show('Broadcasted sync signal to all modules', 'success');
       });
     }
+  },
 
-    },
+  _bindAboutEvents() {
+    const checkBtn = document.getElementById('btn-check-updates');
+    const banner = document.getElementById('update-status-banner');
+    if (!checkBtn || !banner) return;
+
+    checkBtn.addEventListener('click', async () => {
+      checkBtn.disabled = true;
+      checkBtn.innerHTML = '<span>⏳</span> Checking...';
+      banner.style.display = 'none';
+
+      try {
+        const info = await API.invoke('updater:check');
+        banner.style.display = 'block';
+
+        if (info && info.hasUpdate) {
+          banner.style.background = 'rgba(46, 204, 113, 0.15)';
+          banner.style.border = '1px solid #2ecc71';
+          banner.style.color = '#2ecc71';
+          banner.innerHTML = `🚀 <strong>New Update Available: v${this._escape(String(info.latestVersion))}</strong> (Current: v${this._escape(String(info.currentVersion))})<br>
+            <span style="font-size:12px;color:var(--text-secondary);">${this._escape(String(info.releaseNotes || 'Bug fixes and improvements.'))}</span><br>
+            <button class="btn btn-sm btn-primary" id="btn-download-update" style="margin-top:8px;font-weight:700;">Download Update</button>`;
+          document.getElementById('btn-download-update')?.addEventListener('click', () => {
+            API.invoke('updater:openRelease', info.downloadUrl);
+          });
+        } else if (info && (info.offline || info.timeout)) {
+          banner.style.background = 'var(--bg-secondary)';
+          banner.style.border = '1px solid var(--border)';
+          banner.style.color = 'var(--text-secondary)';
+          banner.textContent = '🌐 Offline mode: Connect to the internet to check for updates.';
+        } else if (info && info.status === 404) {
+          banner.style.background = 'var(--bg-secondary)';
+          banner.style.border = '1px solid var(--border)';
+          banner.style.color = 'var(--text-secondary)';
+          banner.textContent = `ℹ️ No published releases found yet. Running v${info.currentVersion || this._appVersion || '2.0.0'}.`;
+        } else {
+          banner.style.background = 'rgba(52, 152, 219, 0.15)';
+          banner.style.border = '1px solid #3498db';
+          banner.style.color = '#3498db';
+          banner.innerHTML = `✅ <strong>Jwellers Edith is up to date!</strong> (Version ${this._escape(String(info?.currentVersion || this._appVersion || '2.0.0'))})`;
+        }
+      } catch (err) {
+        banner.style.display = 'block';
+        banner.style.background = 'rgba(231, 76, 60, 0.15)';
+        banner.style.border = '1px solid #e74c3c';
+        banner.style.color = '#e74c3c';
+        banner.textContent = 'Update check failed: ' + err.message;
+      } finally {
+        checkBtn.disabled = false;
+        checkBtn.innerHTML = '🔄 Check for Updates';
+      }
+    });
+  },
 
   async _saveSettings(fields, alertId) {
     const btn = document.querySelector(`#${alertId}`)?.previousElementSibling?.querySelector('button[type="submit"]');

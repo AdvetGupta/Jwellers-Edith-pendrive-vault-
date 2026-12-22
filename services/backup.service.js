@@ -11,9 +11,20 @@ class BackupService {
 
   createLocalBackup(userId, backupDir = null) {
     try {
+      const pathMod = require('path');
+      const connection = require('../database/connection');
+      if (connection.isDecoy && connection.isDecoy()) {
+        throw new Error('Connect your storage drive before creating a snapshot.');
+      }
+
       if (backupDir) {
         const dir = validateString(backupDir, 'Backup directory', 500);
         this.manager.setBackupDir(dir);
+      } else {
+        const activePath = connection.getPath();
+        if (activePath && activePath !== ':memory:') {
+          this.manager.setBackupDir(pathMod.join(pathMod.dirname(activePath), 'backups'));
+        }
       }
 
       const result = this.manager.createBackup({ userId, backupType: 'local' });
@@ -38,35 +49,45 @@ class BackupService {
     }
   }
 
-  restoreBackup(backupPath, userId) {
-    const path = validateString(backupPath, 'Backup path', 500);
+  async restoreBackup(backupPath, userId) {
+    const filePath = validateString(backupPath, 'Backup path', 500);
+    const fs = require('fs');
+    const connection = require('../database/connection');
 
-    if (!require('fs').existsSync(path)) {
-      throw AppError.file('Backup file not found: ' + path);
+    if (connection.isDecoy && connection.isDecoy()) {
+      throw AppError.backup('Connect your storage drive before restoring a snapshot.');
     }
 
-    const verification = this.manager.verifyBackup(path);
+    if (!fs.existsSync(filePath)) {
+      throw AppError.file('Backup file not found: ' + filePath);
+    }
+
+    const verification = this.manager.verifyBackup(filePath);
     if (!verification.valid) {
       throw AppError.backup('Backup verification failed: ' + verification.error);
     }
 
-    try {
-      const fs = require('fs');
-      const connection = require('../database/connection');
-      const sourcePath = connection.getPath();
+    const sourcePath = connection.getPath();
+    if (!sourcePath || sourcePath === ':memory:') {
+      throw AppError.backup('No active storage database found to restore into.');
+    }
 
+    try {
       connection.close();
 
-      fs.copyFileSync(path, sourcePath);
+      fs.copyFileSync(filePath, sourcePath);
 
-      const db = connection.open(sourcePath);
+      await connection.open(sourcePath);
 
       audit.log(userId, 'RESTORE_COMPLETED', 'backup_history', null,
-        `Restored from backup: ${path}`);
+        `Restored from backup: ${filePath}`);
 
       return { success: true, message: 'Backup restored successfully' };
     } catch (err) {
-      logger.error('Backup restore failed', { error: err.message, path });
+      try {
+        await connection.open(sourcePath);
+      } catch (_) {}
+      logger.error('Backup restore failed', { error: err.message, path: filePath });
       throw AppError.backup('Restore failed: ' + err.message);
     }
   }

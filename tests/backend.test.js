@@ -176,17 +176,22 @@ async function runTests() {
   // =============================================
   testGroup('3. Password Hashing', () => {
     const hash = hashPassword('mypassword');
-    assert(hash.length === 64, 'Hash is 64 hex chars (SHA-256)');
+    assert(hash.startsWith('scrypt$'), 'Hash uses salted scrypt format');
+    assert(hash.split('$').length === 3, 'Hash has scrypt$salt$derived format');
     assert(hash !== 'mypassword', 'Hash is not plain text');
 
-    const same = hashPassword('mypassword');
-    assertEqual(hash, same, 'Same password produces same hash');
+    const another = hashPassword('mypassword');
+    assert(hash !== another, 'Different random salts produce unique hashes');
 
     const verified = verifyPassword('mypassword', hash);
     assert(verified, 'Password verification succeeds');
 
     const wrong = verifyPassword('wrongpassword', hash);
     assert(!wrong, 'Wrong password fails verification');
+
+    const legacyHash = require('crypto').createHash('sha256').update('mypassword').digest('hex');
+    assert(verifyPassword('mypassword', legacyHash), 'Legacy SHA-256 hash still verifies');
+    assert(!verifyPassword('wrongpassword', legacyHash), 'Wrong password fails against legacy SHA-256');
   });
 
   // =============================================
@@ -660,8 +665,8 @@ async function runTests() {
 
   // =============================================
   testGroup('43. ValidatePagination Limits', () => {
-    const result = validatePagination({ page: '99999', pageSize: '99999' });
-    assertEqual(result.pageSize, 200, 'PageSize capped at 200');
+    const result = validatePagination({ page: '99999', pageSize: '999999' });
+    assertEqual(result.pageSize, 100000, 'PageSize capped at 100000');
   });
 
   // =============================================

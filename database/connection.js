@@ -7,13 +7,13 @@ let db = null;
 let dbPath = null;
 let isDecoyMode = true;
 
-async function open(databasePath) {
+async function open(databasePath, options = {}) {
   if (!databasePath) {
     throw AppError.invalidOperation('Storage path must point to an authorized Hardware USB Pen Drive.');
   }
 
-  // If already open at the same path, reuse
-  if (db && dbPath === databasePath && !isDecoyMode) {
+  // If already open at the same path and no new encryption options passed, reuse
+  if (db && dbPath === databasePath && !isDecoyMode && !options.encryptionPassword && !options.encryptionKeyCtx) {
     return db;
   }
 
@@ -28,7 +28,7 @@ async function open(databasePath) {
     fs.mkdirSync(dir, { recursive: true });
   }
 
-  const instance = new Database(dbPath);
+  const instance = new Database(dbPath, options);
   db = await instance.init();
   isDecoyMode = false;
 

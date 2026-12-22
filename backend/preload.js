@@ -124,15 +124,32 @@ const ALLOWED_CHANNELS = [
   'vault:status',
   'vault:listDrives',
   'vault:init',
+  'vault:unlock',
+  'vault:enableEncryption',
+  'vault:detectLegacy',
+  'vault:pickLegacyDb',
+  'vault:importLegacy',
   'vault:mountVirtual',
   'vault:clone',
+  'vault:integrityCheck',
+  'vault:listBackups',
+  'vault:recover',
+  'vault:syncPreview',
+  'vault:syncExecute',
+  'vault:syncHistory',
   'vault:lock',
-  'vault:logs'
+  'vault:logs',
+
+  // Updater Channels
+  'updater:check',
+  'updater:openRelease',
+  'updater:getVersion'
 ];
 
 const ALLOWED_EVENTS = [
   'vault:statusChange',
   'vault:connected',
+  'vault:needsPassword',
   'vault:disconnected'
 ];
 

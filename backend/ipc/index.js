@@ -3,12 +3,34 @@ const { AppError, ERROR_CODES } = require('../../errors/app-error');
 const logger = require('../../logging/logger');
 const { getCurrentUserId } = require('../../security/session');
 const { success, successPaginated } = require('../../utils/response');
+const connection = require('../../database/connection');
+
+// Real-data write channels blocked when no pendrive is connected (decoy :memory: mode)
+const DECOY_BLOCKED_WRITE_CHANNELS = new Set([
+  'admin:createOwner',
+  'staff:create', 'staff:update', 'staff:deactivate', 'staff:reactivate', 'staff:resetPassword',
+  'customer:create', 'customer:update', 'customer:archive', 'customer:unarchive', 'customer:delete', 'customer:realignQueue',
+  'girvi:create', 'girvi:update', 'girvi:delete', 'girvi:permanentDelete', 'girvi:recordPayment', 'girvi:deletePayment',
+  'girvi:importExcel', 'girvi:undoLastImport', 'girvi:redoLastImport',
+  'settings:update', 'settings:completeSetup', 'settings:updateAppSettings',
+  'khata:recordOpeningBalance', 'khata:recordDeposit', 'khata:reduceDeposit', 'khata:adjust', 'khata:deleteTransaction', 'khata:updateTransaction',
+  'backup:create', 'backup:restore', 'backup:update', 'backup:delete',
+  'permission:setUserPermission',
+  'product:create', 'product:update', 'product:delete',
+  'inventory:adjust',
+  'bill:create', 'bill:cancel',
+  'payment:create',
+  'communication:send'
+]);
 
 let handlers = [];
 
-function wrapHandler(handler) {
+function wrapHandler(handler, channelName = '') {
   return async (event, ...args) => {
     try {
+      if (channelName && DECOY_BLOCKED_WRITE_CHANNELS.has(channelName) && connection.isDecoy && connection.isDecoy()) {
+        throw AppError.authorization('Read-only / Storage not connected. Connect a storage drive to save changes.');
+      }
       const data = args[0] || {};
       if (data && data._token) {
         event.__token = data._token;
@@ -96,7 +118,7 @@ function registerAllIpcHandlers() {
 
   for (const { channel, handler } of allHandlers) {
     if (ipcMain && typeof ipcMain.handle === 'function') {
-      ipcMain.handle(channel, wrapHandler(handler));
+      ipcMain.handle(channel, wrapHandler(handler, channel));
     }
     handlers.push({ channel, handler });
   }

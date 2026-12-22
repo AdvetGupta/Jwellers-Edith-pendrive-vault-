@@ -39,16 +39,23 @@ const APP = {
 
   updateHeaderVaultPill(vaultState) {
     const pill = document.getElementById('vault-status-pill');
-    if (!pill) return;
+    const readonlyBanner = document.getElementById('readonly-storage-banner');
+    const connected = !!(vaultState && !vaultState.isLocked && vaultState.driveLetter);
 
-    if (vaultState && !vaultState.isLocked && vaultState.driveLetter) {
-      pill.className = 'vault-status-pill connected';
-      pill.innerHTML = `<span>💾</span> Storage: ${vaultState.driveLetter}`;
-      pill.title = `Data Storage: ${vaultState.driveLetter} (Connected)`;
-    } else {
-      pill.className = 'vault-status-pill';
-      pill.innerHTML = `<span>💾</span> Storage: Ready`;
-      pill.title = 'Storage Drive: Ready';
+    if (pill) {
+      if (connected) {
+        pill.className = 'vault-status-pill connected';
+        pill.innerHTML = `<span>${vaultState.isEncrypted ? '🔒' : '💾'}</span> Storage: ${vaultState.driveLetter}`;
+        pill.title = `Data Storage: ${vaultState.driveLetter} (${vaultState.isEncrypted ? 'Encrypted' : 'Connected'})`;
+      } else {
+        pill.className = 'vault-status-pill';
+        pill.innerHTML = `<span>💾</span> Storage: Read-only`;
+        pill.title = 'Read-only / Storage not connected';
+      }
+    }
+
+    if (readonlyBanner) {
+      readonlyBanner.style.display = connected ? 'none' : 'flex';
     }
   },
 
@@ -61,16 +68,22 @@ const APP = {
         this._applyVaultState(state);
 
         if (wasLocked && state && !state.isLocked) {
-          // Drive inserted: initialize app state and render
-          if (typeof Toast !== 'undefined') Toast.show(`Pen Drive Vault Connected [${state.driveLetter}]!`, 'success');
+          if (typeof Toast !== 'undefined') Toast.show(`Storage Connected [${state.driveLetter}]`, 'success');
           APP_STATE.initialize().then(() => this.render());
         }
+      });
+
+      API.on('vault:needsPassword', (state) => {
+        console.log('[App] Encrypted storage detected:', state);
+        this._applyVaultState(state);
+        APP_STATE.reset();
+        this.render();
       });
 
       API.on('vault:connected', (state) => {
         console.log('[App] Vault Connected:', state);
         this._applyVaultState(state);
-        if (typeof Toast !== 'undefined') Toast.show(`Pen Drive Vault Connected [${state.driveLetter}]!`, 'success');
+        if (typeof Toast !== 'undefined') Toast.show(`Storage Connected [${state.driveLetter}]`, 'success');
         APP_STATE.initialize().then(() => this.render());
       });
 
@@ -295,13 +308,17 @@ const APP = {
   async _checkFirstTime() {
     try {
       const result = await API.invoke('admin:checkOwner');
-      if (!result.hasOwner) {
-        AUTH_SCREEN.showCreateOwner();
+      if (result && result.needsPassword) {
+        AUTH_SCREEN.showUnlockDrive(result.driveLetter);
+      } else if (result && result.isDecoy) {
+        AUTH_SCREEN.showLogin({ readOnly: true });
+      } else if (!result || !result.hasOwner) {
+        AUTH_SCREEN.showCreateOwner({ isEncrypted: !!(result && result.isEncrypted), driveLetter: result?.driveLetter });
       } else {
-        AUTH_SCREEN.showLogin();
+        AUTH_SCREEN.showLogin({ readOnly: false, hasOwner: true });
       }
     } catch (err) {
-      AUTH_SCREEN.showLogin();
+      AUTH_SCREEN.showLogin({ readOnly: true });
     }
   },
 

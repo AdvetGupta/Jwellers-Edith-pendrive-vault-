@@ -57,6 +57,10 @@ const DASHBOARD_SCREEN = {
               </button>
             </div>
           </div>
+          <div id="readonly-storage-banner" style="display:none;padding:8px 18px;background:rgba(243,156,18,0.14);border-bottom:1px solid rgba(243,156,18,0.4);color:#d68910;font-size:12px;font-weight:600;align-items:center;justify-content:space-between;gap:12px;">
+            <span>ℹ️ Read-only / Storage not connected — changes cannot be saved until a storage drive is connected.</span>
+            <button class="btn btn-xs btn-outline" id="btn-readonly-open-storage" style="padding:3px 10px;font-size:11px;font-weight:700;border-color:#d68910;color:#d68910;">Setup Storage</button>
+          </div>
           <div class="content-area" id="content-area">
             <div class="loading"><div class="spinner"></div></div>
           </div>
@@ -70,6 +74,9 @@ const DASHBOARD_SCREEN = {
 
     const sidebar = document.querySelector('.sidebar');
     const toggleBtn = document.getElementById('btn-sidebar-toggle');
+    document.getElementById('btn-readonly-open-storage')?.addEventListener('click', () => {
+      this.navigate('backup');
+    });
     if (localStorage.getItem('sidebar_collapsed') === 'true' && sidebar) {
       sidebar.classList.add('collapsed');
     }
@@ -238,7 +245,7 @@ const DASHBOARD_SCREEN = {
 
     const titles = {
       dashboard: 'Dashboard',
-      vault: 'Hardware Pen Drive Vault',
+      vault: 'Storage Drive',
       customers: 'Customers',
       inventory: 'Inventory',
       billing: 'Billing',

@@ -22,30 +22,81 @@ const BACKUP_SCREEN = {
             </button>
           </div>
 
-          <div style="display:grid;grid-template-columns:repeat(auto-fit, minmax(200px, 1fr));gap:14px;margin-bottom:16px;">
+          <div style="display:grid;grid-template-columns:repeat(auto-fit, minmax(170px, 1fr));gap:12px;margin-bottom:16px;">
             <div style="background:var(--bg-secondary);padding:12px 14px;border-radius:8px;">
               <div style="font-size:11px;color:var(--text-secondary);font-weight:600;text-transform:uppercase;">Active Storage Drive</div>
               <div id="storage-active-drive" style="font-size:16px;font-weight:700;color:var(--primary);margin-top:3px;">--</div>
             </div>
             <div style="background:var(--bg-secondary);padding:12px 14px;border-radius:8px;">
-              <div style="font-size:11px;color:var(--text-secondary);font-weight:600;text-transform:uppercase;">Database Size</div>
-              <div id="storage-db-size" style="font-size:16px;font-weight:700;color:var(--text);margin-top:3px;">--</div>
+              <div style="font-size:11px;color:var(--text-secondary);font-weight:600;text-transform:uppercase;">Database Size / Free</div>
+              <div id="storage-db-size" style="font-size:14px;font-weight:700;color:var(--text);margin-top:4px;">--</div>
             </div>
             <div style="background:var(--bg-secondary);padding:12px 14px;border-radius:8px;">
-              <div style="font-size:11px;color:var(--text-secondary);font-weight:600;text-transform:uppercase;">Status</div>
-              <div id="storage-status-label" style="font-size:14px;font-weight:700;color:#27ae60;margin-top:4px;">🟢 Active & Connected</div>
+              <div style="font-size:11px;color:var(--text-secondary);font-weight:600;text-transform:uppercase;">Status / Integrity</div>
+              <div id="storage-status-label" style="font-size:13px;font-weight:700;color:#27ae60;margin-top:4px;">--</div>
+            </div>
+            <div style="background:var(--bg-secondary);padding:12px 14px;border-radius:8px;">
+              <div style="font-size:11px;color:var(--text-secondary);font-weight:600;text-transform:uppercase;">Last Sync / Backup</div>
+              <div id="storage-last-ops" style="font-size:12px;font-weight:600;color:var(--text);margin-top:4px;">--</div>
             </div>
           </div>
 
-          <!-- 1-Click Mirror Copy -->
-          <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;padding:12px 14px;background:var(--bg-secondary);border-radius:8px;">
-            <span style="font-size:13px;font-weight:600;color:var(--text);">Mirror Copy to 2nd Drive:</span>
+          <div id="storage-alert-banner" style="display:none;margin-bottom:14px;padding:10px 14px;border-radius:8px;font-size:13px;"></div>
+
+          <!-- Setup / Register Primary Drive (shown when no drive is connected) -->
+          <div id="storage-register-panel" style="display:none;gap:10px;align-items:center;flex-wrap:wrap;padding:12px 14px;background:var(--bg-secondary);border-radius:8px;margin-bottom:12px;border:1px solid var(--border);">
+            <span style="font-size:13px;font-weight:600;color:var(--text);">Register Primary Storage Drive:</span>
+            <select id="select-register-primary-drive" style="min-width:220px;background:var(--bg-card);color:var(--text);border:1px solid var(--border);border-radius:6px;padding:6px 10px;font-size:13px;">
+              <option value="">Choose Removable Drive...</option>
+            </select>
+            <button class="btn btn-sm btn-primary" id="btn-register-primary-drive" style="font-weight:700;">
+              Initialize Drive
+            </button>
+          </div>
+
+          <!-- 1-Click Mirror Copy & Two-Way Sync (shown when a drive is connected) -->
+          <div id="storage-mirror-panel" style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;padding:12px 14px;background:var(--bg-secondary);border-radius:8px;margin-bottom:10px;">
+            <span style="font-size:13px;font-weight:600;color:var(--text);">2nd Drive:</span>
             <select id="select-mirror-target-drive" style="min-width:220px;background:var(--bg-card);color:var(--text);border:1px solid var(--border);border-radius:6px;padding:6px 10px;font-size:13px;">
               <option value="">Choose Target Drive...</option>
             </select>
             <button class="btn btn-sm btn-primary" id="btn-mirror-clone" style="font-weight:700;">
-              💾 Create Mirror Copy
+              💾 Mirror Copy
             </button>
+            <button class="btn btn-sm btn-outline" id="btn-sync-preview" style="font-weight:700;">
+              🔄 Preview 2-Way Sync
+            </button>
+            <button class="btn btn-sm btn-outline" id="btn-vault-integrity" style="font-weight:600;">
+              🔍 Verify Integrity
+            </button>
+          </div>
+          <div id="storage-sync-result" style="display:none;padding:12px 14px;background:var(--bg-secondary);border:1px solid var(--border);border-radius:8px;font-size:13px;"></div>
+
+          <!-- One-Click Legacy Database (.db) Import -->
+          <div style="margin-top:14px;padding:14px;background:var(--bg-secondary);border:1px solid var(--border);border-radius:8px;">
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;flex-wrap:wrap;gap:8px;">
+              <div>
+                <div style="font-size:13px;font-weight:700;color:var(--text);">📥 Import Legacy Local Database (.db)</div>
+                <div style="font-size:11px;color:var(--text-secondary);">Creates a safety backup, migrates to schema v8, verifies record counts, and transfers safely to your USB drive.</div>
+              </div>
+              <button class="btn btn-xs btn-outline" id="btn-detect-legacy">Scan Old Data</button>
+            </div>
+            <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:8px;">
+              <input type="text" id="legacy-db-path" class="form-control" placeholder="Select old .db file..." style="flex:1;min-width:220px;font-size:12px;padding:6px 10px;">
+              <button class="btn btn-sm btn-outline" id="btn-browse-legacy">Browse .db</button>
+              <select id="select-legacy-target-drive" style="min-width:170px;background:var(--bg-card);color:var(--text);border:1px solid var(--border);border-radius:6px;padding:6px 10px;font-size:12px;">
+                <option value="">Target USB Drive...</option>
+              </select>
+            </div>
+            <div style="display:flex;gap:12px;align-items:center;flex-wrap:wrap;">
+              <input type="password" id="legacy-encrypt-pw" class="form-control" placeholder="Encrypt with password (optional, 6+ chars)" style="min-width:220px;font-size:12px;padding:6px 10px;">
+              <label style="font-size:12px;display:flex;align-items:center;gap:6px;cursor:pointer;">
+                <input type="checkbox" id="legacy-remove-original">
+                Remove old PC copy after verification
+              </label>
+              <button class="btn btn-sm btn-primary" id="btn-import-legacy" style="font-weight:700;">Import & Verify</button>
+            </div>
+            <div id="legacy-import-status" style="display:none;margin-top:8px;font-size:12px;"></div>
           </div>
         </div>
 
@@ -79,6 +130,28 @@ const BACKUP_SCREEN = {
     document.getElementById('btn-mirror-clone')?.addEventListener('click', async () => {
       await this._handleMirrorClone();
     });
+    document.getElementById('btn-register-primary-drive')?.addEventListener('click', async () => {
+      await this._handleRegisterPrimaryDrive();
+    });
+    document.getElementById('btn-sync-preview')?.addEventListener('click', async () => {
+      await this._handleSyncPreview();
+    });
+    document.getElementById('btn-vault-integrity')?.addEventListener('click', async () => {
+      await this._handleIntegrityCheck();
+    });
+    document.getElementById('btn-detect-legacy')?.addEventListener('click', async () => {
+      await this._handleDetectLegacy();
+    });
+    document.getElementById('btn-browse-legacy')?.addEventListener('click', async () => {
+      const res = await API.invoke('vault:pickLegacyDb');
+      if (res && res.success && res.filePath) {
+        const inp = document.getElementById('legacy-db-path');
+        if (inp) inp.value = res.filePath;
+      }
+    });
+    document.getElementById('btn-import-legacy')?.addEventListener('click', async () => {
+      await this._handleImportLegacy();
+    });
   },
 
   async _loadStorageInfo() {
@@ -89,38 +162,155 @@ const BACKUP_SCREEN = {
       const activeEl = document.getElementById('storage-active-drive');
       const sizeEl = document.getElementById('storage-db-size');
       const labelEl = document.getElementById('storage-status-label');
+      const lastOpsEl = document.getElementById('storage-last-ops');
+      const alertBanner = document.getElementById('storage-alert-banner');
       const dotEl = document.getElementById('storage-status-dot');
       const select = document.getElementById('select-mirror-target-drive');
+      const registerPanel = document.getElementById('storage-register-panel');
+      const mirrorPanel = document.getElementById('storage-mirror-panel');
+      const registerSelect = document.getElementById('select-register-primary-drive');
+      const legacySelect = document.getElementById('select-legacy-target-drive');
+      const createBtn = document.getElementById('backup-create-btn');
 
-      if (state && !state.isLocked && state.driveLetter) {
-        if (activeEl) activeEl.textContent = `Drive ${state.driveLetter}`;
-        if (sizeEl) sizeEl.textContent = state.dbSizeFormatted || 'Ready';
+      const isConnected = !!(state && !state.isLocked && state.driveLetter);
+
+      if (isConnected) {
+        if (activeEl) {
+          activeEl.textContent = `Drive ${state.driveLetter}`;
+          activeEl.title = state.vaultId ? `Vault ID: ${state.vaultId}` : '';
+        }
+        if (sizeEl) {
+          sizeEl.textContent = `${state.dbSizeFormatted || 'Ready'} / ${state.freeSpaceFormatted || '--'} free`;
+        }
         if (labelEl) {
-          labelEl.textContent = '🟢 Active & Connected';
-          labelEl.style.color = '#27ae60';
+          const intOk = state.integrityStatus === 'ok';
+          labelEl.textContent = intOk ? '🟢 Connected • Integrity OK' : (state.integrityStatus === 'warning' ? '🟠 Integrity Warning' : '🟢 Active & Connected');
+          labelEl.style.color = intOk ? '#27ae60' : (state.integrityStatus === 'warning' ? '#e67e22' : '#27ae60');
+        }
+        if (lastOpsEl) {
+          const fmt = (iso) => iso ? new Date(iso).toLocaleDateString() : 'Never';
+          lastOpsEl.textContent = `Sync: ${fmt(state.lastSyncAt)} • Bak: ${fmt(state.lastBackupAt)}`;
         }
         if (dotEl) dotEl.style.background = '#27ae60';
+        if (registerPanel) registerPanel.style.display = 'none';
+        if (mirrorPanel) mirrorPanel.style.display = 'flex';
+        if (createBtn) createBtn.disabled = false;
       } else {
-        if (activeEl) activeEl.textContent = 'None';
-        if (sizeEl) sizeEl.textContent = 'Locked';
+        if (activeEl) activeEl.textContent = 'Not set';
+        if (sizeEl) sizeEl.textContent = '0.0 KB';
         if (labelEl) {
-          labelEl.textContent = '🔴 Disconnected';
-          labelEl.style.color = '#e74c3c';
+          labelEl.textContent = '⚪ Ready to configure';
+          labelEl.style.color = 'var(--text-secondary)';
         }
-        if (dotEl) dotEl.style.background = '#e74c3c';
+        if (lastOpsEl) lastOpsEl.textContent = 'Sync: -- • Bak: --';
+        if (dotEl) dotEl.style.background = '#95a5a6';
+        if (registerPanel) registerPanel.style.display = 'flex';
+        if (mirrorPanel) mirrorPanel.style.display = 'none';
+        if (createBtn) createBtn.disabled = true;
+      }
+
+      if (alertBanner) {
+        const errInfo = state?.lastSaveError || state?.lastError;
+        if (errInfo) {
+          alertBanner.style.display = 'block';
+          alertBanner.style.background = 'rgba(231, 76, 60, 0.15)';
+          alertBanner.style.border = '1px solid #e74c3c';
+          alertBanner.style.color = '#e74c3c';
+          let html = `⚠️ <strong>Storage Error:</strong> ${this._escape(errInfo.message || String(errInfo))}`;
+          if (errInfo.hasBackup) {
+            html += ` <button class="btn btn-sm btn-danger" id="btn-recover-vault-bak" style="margin-left:10px;">Recover from Backup</button>`;
+          }
+          alertBanner.innerHTML = html;
+          document.getElementById('btn-recover-vault-bak')?.addEventListener('click', async () => {
+            if (!confirm('Restore database from the verified backup copy? The damaged file will be archived first.')) return;
+            const r = await API.invoke('vault:recover', { driveLetter: errInfo.driveLetter, backupPath: errInfo.backupPath });
+            if (r && r.success) {
+              Toast.success('Database recovered successfully! Reloading...');
+              await APP_STATE.initialize();
+              if (typeof APP !== 'undefined') APP.render();
+            } else {
+              Toast.error('Recovery failed: ' + (r?.error || 'Unknown error'));
+            }
+          });
+        } else {
+          alertBanner.style.display = 'none';
+        }
+      }
+
+      if (registerSelect) {
+        if (drives.length > 0) {
+          registerSelect.innerHTML = '<option value="">-- Select Removable Drive --</option>' +
+            drives.map(d => `<option value="${this._escape(d.driveLetter)}">${this._escape(d.driveLetter)} (${this._escape(d.label || 'Removable Drive')}${d.hasVault ? ' - Existing data found' : ''})</option>`).join('');
+        } else {
+          registerSelect.innerHTML = '<option value="">No removable drives found (Insert USB)</option>';
+        }
+      }
+
+      if (legacySelect) {
+        if (drives.length > 0) {
+          legacySelect.innerHTML = '<option value="">-- Target USB Drive --</option>' +
+            drives.map(d => `<option value="${this._escape(d.driveLetter)}">${this._escape(d.driveLetter)} (${this._escape(d.label || 'Removable Drive')}${d.hasVault ? ' - Has vault' : ''})</option>`).join('');
+        } else {
+          legacySelect.innerHTML = '<option value="">No USB drive detected</option>';
+        }
       }
 
       if (select) {
         const available = drives.filter(d => d.driveLetter !== state?.driveLetter);
         if (available.length > 0) {
           select.innerHTML = '<option value="">-- Select Target Pen Drive --</option>' +
-            available.map(d => `<option value="${d.driveLetter}">${d.driveLetter} (${d.description || 'Removable Drive'}${d.hasVault ? ' - Has data' : ''})</option>`).join('');
+            available.map(d => `<option value="${this._escape(d.driveLetter)}">${this._escape(d.driveLetter)} (${this._escape(d.label || 'Removable Drive')}${d.hasVault ? ' - Has data' : ''})</option>`).join('');
         } else {
           select.innerHTML = '<option value="">No second drive detected (Insert 2nd USB)</option>';
         }
       }
     } catch (err) {
       console.warn('Storage info query notice:', err);
+    }
+  },
+
+  async _handleRegisterPrimaryDrive() {
+    const select = document.getElementById('select-register-primary-drive');
+    const targetDrive = select ? select.value : '';
+
+    if (!targetDrive) {
+      Toast.error('Please select a removable drive to initialize.');
+      return;
+    }
+
+    if (!confirm(`Initialize ${targetDrive} as your primary storage drive?\n\nAll shop records, bills, and loans will be saved only on this drive.`)) {
+      return;
+    }
+
+    const btn = document.getElementById('btn-register-primary-drive');
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = 'Initializing...';
+    }
+
+    try {
+      const res = await API.invoke('vault:init', { driveLetter: targetDrive, shopName: 'Jwellers Edith' });
+      if (res && res.success) {
+        API.clearToken();
+        APP_STATE.reset();
+        if (typeof APP !== 'undefined' && APP._applyVaultState) {
+          APP._applyVaultState(res.state);
+        }
+        Toast.success(`Storage drive ${res.state.driveLetter} initialized! Create your account on the drive.`);
+        await APP_STATE.initialize();
+        if (typeof APP !== 'undefined' && APP.render) {
+          APP.render();
+        }
+      } else {
+        Toast.error('Drive initialization failed: ' + (res?.error || 'Unknown error'));
+      }
+    } catch (err) {
+      Toast.error('Drive initialization error: ' + err.message);
+    } finally {
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = 'Initialize Drive';
+      }
     }
   },
 
@@ -144,7 +334,7 @@ const BACKUP_SCREEN = {
     }
 
     try {
-      const res = await API.invoke('vault:clone', { targetDriveLetter: targetDrive });
+      const res = await API.invoke('vault:clone', { targetDrive });
       if (res && res.success) {
         if (typeof Toast !== 'undefined') {
           Toast.show(`Mirror copy successfully created on ${targetDrive}! (Verified)`, 'success');
@@ -160,8 +350,185 @@ const BACKUP_SCREEN = {
     } finally {
       if (btn) {
         btn.disabled = false;
-        btn.textContent = '💾 Create Mirror Copy';
+        btn.textContent = '💾 Mirror Copy';
       }
+    }
+  },
+
+  async _handleIntegrityCheck() {
+    const resultBox = document.getElementById('storage-sync-result');
+    const btn = document.getElementById('btn-vault-integrity');
+    if (btn) { btn.disabled = true; btn.textContent = 'Checking...'; }
+    try {
+      const res = await API.invoke('vault:integrityCheck');
+      if (resultBox) {
+        resultBox.style.display = 'block';
+        if (res && res.success && res.report && res.report.mounted) {
+          const r = res.report;
+          const counts = r.tableCounts || {};
+          resultBox.innerHTML = `
+            <div style="font-weight:700;color:${r.ok ? '#27ae60' : '#e74c3c'};margin-bottom:6px;">
+              ${r.ok ? '✅ Database Integrity Verified (OK)' : '⚠️ Integrity Issues Detected: ' + this._escape(r.integrityCheck)}
+            </div>
+            <div style="font-size:12px;color:var(--text-secondary);">
+              Drive: <strong>${this._escape(r.driveLetter || '')}</strong> •
+              FK Errors: <strong>${(r.foreignKeyErrors || []).length}</strong> •
+              Temp Files Cleaned: <strong>${r.recoveredTempFiles || 0}</strong> •
+              Customers: <strong>${counts.customers ?? '--'}</strong> •
+              Bills: <strong>${counts.bills ?? '--'}</strong> •
+              Girvi: <strong>${counts.girvi_loans ?? '--'}</strong>
+            </div>`;
+        } else {
+          resultBox.textContent = 'Integrity check notice: ' + (res?.report?.error || res?.error || 'Drive not mounted');
+        }
+      }
+    } catch (err) {
+      if (resultBox) {
+        resultBox.style.display = 'block';
+        resultBox.textContent = 'Integrity check error: ' + err.message;
+      }
+    } finally {
+      if (btn) { btn.disabled = false; btn.textContent = '🔍 Verify Integrity'; }
+    }
+  },
+
+  async _handleSyncPreview() {
+    const select = document.getElementById('select-mirror-target-drive');
+    const targetDrive = select ? select.value : '';
+    const resultBox = document.getElementById('storage-sync-result');
+    if (!targetDrive) {
+      Toast.error('Select a 2nd drive first to preview two-way sync.');
+      return;
+    }
+
+    const btn = document.getElementById('btn-sync-preview');
+    if (btn) { btn.disabled = true; btn.textContent = 'Scanning...'; }
+    try {
+      const res = await API.invoke('vault:syncPreview', { targetDrive });
+      if (!resultBox) return;
+      resultBox.style.display = 'block';
+      if (!res || !res.success) {
+        resultBox.innerHTML = `<div style="color:#e74c3c;">Sync preview failed: ${this._escape(res?.error || 'Unknown error')}</div>`;
+        return;
+      }
+      const p = res.preview;
+      const s = p.summary;
+      if (!p.compatible) {
+        resultBox.innerHTML = `<div style="color:#e74c3c;">⚠️ ${this._escape(p.identity.reason || 'Incompatible vaults')}</div>`;
+        return;
+      }
+      resultBox.innerHTML = `
+        <div style="font-weight:700;margin-bottom:6px;">Two-Way Sync Preview (Active ↔ ${this._escape(targetDrive)})</div>
+        <div style="font-size:12px;color:var(--text-secondary);margin-bottom:10px;">
+          Pull to active: <strong>${s.additionsToLocal}</strong> •
+          Push to ${this._escape(targetDrive)}: <strong>${s.additionsToRemote}</strong> •
+          Conflicts: <strong>${s.conflicts}</strong> •
+          Deletion tombstones: <strong>${s.deletions}</strong>
+        </div>
+        ${s.totalChanges === 0
+          ? '<div style="color:#27ae60;font-weight:600;">✅ Both drives are already in sync.</div>'
+          : `<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+              <select id="select-sync-conflict-policy" style="background:var(--bg-card);color:var(--text);border:1px solid var(--border);border-radius:6px;padding:5px 8px;font-size:12px;">
+                <option value="skip">Conflicts: Skip (Keep both unchanged)</option>
+                <option value="keep_local">Conflicts: Keep Active Drive</option>
+                <option value="keep_remote">Conflicts: Keep ${this._escape(targetDrive)}</option>
+              </select>
+              <button class="btn btn-sm btn-primary" id="btn-sync-commit" style="font-weight:700;">✅ Commit Verified Sync</button>
+            </div>`
+        }`;
+
+      document.getElementById('btn-sync-commit')?.addEventListener('click', async () => {
+        const policy = document.getElementById('select-sync-conflict-policy')?.value || 'skip';
+        if (!confirm('Create pre-sync safety backups on both drives and run verified two-way merge?')) return;
+        const commitBtn = document.getElementById('btn-sync-commit');
+        if (commitBtn) { commitBtn.disabled = true; commitBtn.textContent = 'Syncing...'; }
+        const execRes = await API.invoke('vault:syncExecute', { targetDrive, conflictPolicy: policy });
+        if (execRes && execRes.success) {
+          const st = execRes.result.stats;
+          Toast.success(`Sync complete! +${st.addedToLocal} local, +${st.addedToRemote} remote, ${st.conflictsSkipped} skipped.`);
+          await this._loadStorageInfo();
+          resultBox.innerHTML = `<div style="color:#27ae60;font-weight:600;">✅ Verified two-way sync complete (+${st.addedToLocal} active, +${st.addedToRemote} ${this._escape(targetDrive)}, ${st.conflictsResolved} resolved, ${st.conflictsSkipped} skipped). Pre-sync backups saved on both drives.</div>`;
+        } else {
+          resultBox.innerHTML = `<div style="color:#e74c3c;">Sync failed and rolled back: ${this._escape(execRes?.error || 'Unknown error')}</div>`;
+        }
+      });
+    } catch (err) {
+      if (resultBox) {
+        resultBox.style.display = 'block';
+        resultBox.textContent = 'Sync preview error: ' + err.message;
+      }
+    } finally {
+      if (btn) { btn.disabled = false; btn.textContent = '🔄 Preview 2-Way Sync'; }
+    }
+  },
+
+  async _handleDetectLegacy() {
+    const statusEl = document.getElementById('legacy-import-status');
+    const pathInput = document.getElementById('legacy-db-path');
+    if (statusEl) { statusEl.style.display = 'block'; statusEl.textContent = 'Scanning standard old database locations...'; }
+    try {
+      const res = await API.invoke('vault:detectLegacy');
+      const dbs = res && res.databases ? res.databases.filter(d => d.valid) : [];
+      if (dbs.length === 0) {
+        if (statusEl) statusEl.innerHTML = '<span style="color:var(--text-secondary);">No legacy local database found automatically. Use Browse .db to choose a file manually.</span>';
+        return;
+      }
+      const first = dbs[0];
+      if (pathInput && !pathInput.value) pathInput.value = first.path;
+      if (statusEl) {
+        statusEl.innerHTML = dbs.map(d =>
+          `<div style="margin-top:4px;color:#27ae60;">✅ Found: <strong>${this._escape(d.path)}</strong> (Customers: ${d.counts.customers}, Bills: ${d.counts.bills}, Girvi: ${d.counts.girvi_loans}, Schema v${d.schemaVersion})</div>`
+        ).join('');
+      }
+    } catch (err) {
+      if (statusEl) statusEl.innerHTML = `<span style="color:#e74c3c;">Scan error: ${this._escape(err.message)}</span>`;
+    }
+  },
+
+  async _handleImportLegacy() {
+    const sourceDbPath = (document.getElementById('legacy-db-path')?.value || '').trim();
+    const targetDrive = document.getElementById('select-legacy-target-drive')?.value || '';
+    const encryptionPassword = document.getElementById('legacy-encrypt-pw')?.value || null;
+    const removeOriginal = !!document.getElementById('legacy-remove-original')?.checked;
+    const statusEl = document.getElementById('legacy-import-status');
+    const btn = document.getElementById('btn-import-legacy');
+
+    if (!sourceDbPath) { Toast.error('Select a legacy .db file first.'); return; }
+    if (!targetDrive) { Toast.error('Select a target USB drive.'); return; }
+    if (encryptionPassword && encryptionPassword.length < 6) {
+      Toast.error('Encryption password must be at least 6 characters.');
+      return;
+    }
+
+    const msg = removeOriginal
+      ? `Import "${sourceDbPath}" to ${targetDrive}?\n\nA safety backup will be created first, data will be migrated to v8 and verified, and THEN the old PC copy will be removed.`
+      : `Import "${sourceDbPath}" to ${targetDrive}?\n\nA safety backup will be created first, data will be migrated to v8 and verified, and the old PC copy will be KEPT safely.`;
+    if (!confirm(msg)) return;
+
+    if (btn) { btn.disabled = true; btn.textContent = 'Importing & Verifying...'; }
+    if (statusEl) { statusEl.style.display = 'block'; statusEl.textContent = 'Creating safety backup, migrating to schema v8, and verifying integrity...'; }
+
+    try {
+      const res = await API.invoke('vault:importLegacy', {
+        sourceDbPath,
+        targetDrive,
+        encryptionPassword,
+        removeOriginal
+      });
+      if (res && res.success) {
+        const r = res.result;
+        Toast.success(`Imported & verified onto ${r.targetDrive}!`);
+        if (statusEl) {
+          statusEl.innerHTML = `<div style="color:#27ae60;font-weight:600;">✅ Import verified (Schema v${r.preSchemaVersion} → v${r.postSchemaVersion}, Customers: ${r.recordCounts.customers}, Bills: ${r.recordCounts.bills}, Girvi: ${r.recordCounts.girvi_loans}, Encrypted: ${r.encrypted ? 'Yes (AES-256-GCM)' : 'No'}, Old copy: ${r.originalRemoved ? 'Removed' : 'Kept'}).</div>`;
+        }
+        await this._loadStorageInfo();
+      } else {
+        if (statusEl) statusEl.innerHTML = `<span style="color:#e74c3c;">Import aborted (original untouched): ${this._escape(res?.error || 'Unknown error')}</span>`;
+      }
+    } catch (err) {
+      if (statusEl) statusEl.innerHTML = `<span style="color:#e74c3c;">Import error (original untouched): ${this._escape(err.message)}</span>`;
+    } finally {
+      if (btn) { btn.disabled = false; btn.textContent = 'Import & Verify'; }
     }
   },
 

@@ -87,7 +87,7 @@ function validateSortColumn(column, allowedColumns) {
 
 function validatePagination(query) {
   const page = Math.max(1, parseInt(query.page, 10) || 1);
-  const pageSize = Math.min(200, Math.max(1, parseInt(query.pageSize, 10) || 50));
+  const pageSize = Math.min(100000, Math.max(1, parseInt(query.pageSize, 10) || 50));
   return { page, pageSize };
 }
 

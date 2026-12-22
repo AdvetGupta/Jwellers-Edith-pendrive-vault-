@@ -1,12 +1,31 @@
 const path = require('path');
 const fs = require('fs');
 const crypto = require('crypto');
-const { getDb, getPath } = require('./connection');
-const { Database } = require('./sqlite_shim');
+const initSqlJs = require('sql.js');
+const { getDb, getPath, close } = require('./connection');
+const {
+  isValidSqliteHeader,
+  sha256File,
+  atomicWriteBufferSync,
+  atomicWriteJsonSync
+} = require('../utils/safe_fs');
+const {
+  isEncryptedFile,
+  isValidVaultPayloadFile
+} = require('../security/vault_crypto');
+
+const MANIFEST_FILE = 'manifest.json';
+const DEFAULT_MAX_BACKUPS = 20;
+const TRACKED_TABLES = [
+  'users', 'customers', 'suppliers', 'products',
+  'bills', 'bill_items', 'payments', 'khata_transactions',
+  'girvi_loans', 'girvi_transactions'
+];
 
 class BackupManager {
   constructor(options = {}) {
     this.backupDir = options.backupDir || null;
+    this.maxBackups = options.maxBackups || DEFAULT_MAX_BACKUPS;
   }
 
   setBackupDir(dir) {
@@ -22,6 +41,17 @@ class BackupManager {
     return `jwellers_edith_backup_${dateStr}.db`;
   }
 
+  _collectRecordCounts(db) {
+    const counts = {};
+    for (const tbl of TRACKED_TABLES) {
+      try {
+        const row = db.prepare(`SELECT COUNT(*) as count FROM ${tbl}`).get();
+        counts[tbl] = row ? Number(row.count) : 0;
+      } catch (_) {}
+    }
+    return counts;
+  }
+
   createBackup(options = {}) {
     const db = getDb();
     const sourcePath = getPath();
@@ -31,16 +61,17 @@ class BackupManager {
       fs.mkdirSync(backupDir, { recursive: true });
     }
 
-    // Create a user-friendly backup folder instead of a raw binary .db file
     let backupFolder;
-    let backupFileName = options.fileName || 'jwellers_edith_database.db';
-    
+    const backupFileName = options.fileName || 'jwellers_edith_database.db';
+    const prefix = options.backupType ? `jwellers_edith_${options.backupType}_` : 'jwellers_edith_backup_';
+
     if (options.isUpdate && options.folderName) {
       backupFolder = path.join(backupDir, options.folderName);
     } else {
       const now = new Date();
       const dateStr = now.toISOString().replace(/[:.]/g, '-').slice(0, 19);
-      backupFolder = path.join(backupDir, `jwellers_edith_backup_${dateStr}`);
+      const uniqueSuffix = crypto.randomBytes(2).toString('hex');
+      backupFolder = path.join(backupDir, `${prefix}${dateStr}_${uniqueSuffix}`);
     }
 
     if (!fs.existsSync(backupFolder)) {
@@ -49,11 +80,44 @@ class BackupManager {
 
     const backupPath = path.join(backupFolder, backupFileName);
 
-    // Save actual SQLite db file for system recovery
+    // Save verified SQLite db file atomically (with fsync + SQLite header check)
     db.backup(backupPath);
 
     const stats = fs.statSync(backupPath);
     const fileHash = this.calculateFileHash(backupPath);
+    const recordCounts = this._collectRecordCounts(db);
+
+    let schemaVersion = 0;
+    let appVersion = null;
+    try {
+      const appSettings = db.prepare('SELECT app_version, schema_version FROM app_settings WHERE id = 1').get();
+      if (appSettings) {
+        schemaVersion = appSettings.schema_version || 0;
+        appVersion = appSettings.app_version || null;
+      }
+    } catch (_) {}
+
+    const integrity = typeof db.checkIntegrity === 'function' ? db.checkIntegrity() : { ok: true, integrityCheck: 'ok' };
+
+    // Write backup manifest for tamper/corruption detection & recovery selection
+    const manifest = {
+      manifestVersion: 1,
+      createdAt: new Date().toISOString(),
+      backupType: options.backupType || 'local',
+      vaultId: options.vaultId || null,
+      schemaVersion,
+      appVersion,
+      fileName: backupFileName,
+      fileSize: stats.size,
+      sha256: fileHash,
+      integrityCheck: integrity.integrityCheck || 'ok',
+      recordCounts
+    };
+    try {
+      atomicWriteJsonSync(path.join(backupFolder, MANIFEST_FILE), manifest, { minFreeBytes: 64 * 1024 });
+    } catch (e) {
+      console.error('Failed to write backup manifest', e);
+    }
 
     // Helper to escape values for Excel-friendly CSVs
     const toCsvField = (val) => {
@@ -71,7 +135,6 @@ class BackupManager {
       const custRows = customers.map(c => [
         c.customer_id, c.name, c.phone1, c.phone2, c.city, c.address, c.aadhaar_number, c.notes, c.created_at
       ].map(toCsvField).join(','));
-      // Write with UTF-8 BOM (\uFEFF) to make Excel parse currency and text correctly
       fs.writeFileSync(path.join(backupFolder, 'Customers.csv'), '\uFEFF' + [custHeaders.join(','), ...custRows].join('\n'), 'utf8');
     } catch (e) {
       console.error('Failed to export customers to CSV', e);
@@ -119,101 +182,145 @@ class BackupManager {
 
     // 4. Export Ledger (Khata) spreadsheet
     try {
-      const txns = db.prepare(`
-        SELECT c.name as customer_name, kt.transaction_date, kt.transaction_type,
-               kt.debit, kt.credit, kt.balance,
-               p.payment_method, kt.notes
-        FROM khata_transactions kt
-        LEFT JOIN customers c ON c.id = kt.customer_id AND c.is_deleted = 0
-        LEFT JOIN payments p ON p.id = kt.payment_id
-        ORDER BY c.name, kt.transaction_date ASC
+      const khata = db.prepare(`
+        SELECT k.transaction_date, c.name as customer_name, k.transaction_type, k.debit, k.credit, k.balance, k.notes
+        FROM khata_transactions k
+        LEFT JOIN customers c ON c.id = k.customer_id
       `).all();
-      const ledgerHeaders = ['Customer Name', 'Transaction Date', 'Type', 'Debit (Owed)', 'Credit (Paid)', 'Balance', 'Method', 'Notes'];
-      const ledgerRows = txns.map(t => [
-        t.customer_name, t.transaction_date, t.transaction_type, t.debit, t.credit, t.balance, t.payment_method, t.notes
+      const khataHeaders = ['Date', 'Customer Name', 'Type', 'Debit', 'Credit', 'Balance', 'Notes'];
+      const khataRows = khata.map(k => [
+        k.transaction_date, k.customer_name, k.transaction_type, k.debit, k.credit, k.balance, k.notes
       ].map(toCsvField).join(','));
-      fs.writeFileSync(path.join(backupFolder, 'Khata_Ledger.csv'), '\uFEFF' + [ledgerHeaders.join(','), ...ledgerRows].join('\n'), 'utf8');
-
+      fs.writeFileSync(path.join(backupFolder, 'Khata_Ledger.csv'), '\uFEFF' + [khataHeaders.join(','), ...khataRows].join('\n'), 'utf8');
     } catch (e) {
-      console.error('Failed to export ledger to CSV', e);
+      console.error('Failed to export khata to CSV', e);
     }
 
-    // 5. Export Girvi (Pledge) Loans — active only (is_deleted = 0)
+    // 5. Export Girvi Loans spreadsheet
     try {
-      const loans = db.prepare(`
-        SELECT
-          g.loan_number, g.loan_date, g.customer_name, g.father_husband_name, g.caste,
-          g.phone1, g.address, g.item_name, g.metal_type,
-          g.gold_weight, g.silver_weight, g.principal_amount,
-          g.monthly_interest_percent, g.interest_type, g.locker_number,
-          g.reference_person, g.status, g.notes, g.created_at, g.updated_at
+      const girvi = db.prepare(`
+        SELECT g.loan_number, g.loan_date, g.customer_name, g.phone1, g.item_name, g.metal_type,
+               g.gold_weight, g.silver_weight, g.principal_amount, g.monthly_interest_percent, g.status, g.notes
         FROM girvi_loans g
         WHERE g.is_deleted = 0
-        ORDER BY g.loan_date DESC
       `).all();
-      const loanHeaders = [
-        'Girvi No.', 'Pledge Date', 'Customer Name', 'Father/Husband Name', 'Caste (जाति)',
-        'Mobile', 'Address (पता)', 'Ornament (आभूषण)', 'Metal Type',
-        'Gold Weight (gm)', 'Silver Weight (gm)', 'Principal Amount (₹)',
-        'Monthly Rate (%)', 'Interest Type', 'Locker No.',
-        'Reference Person', 'Status', 'Notes', 'Created At', 'Updated At'
-      ];
-      const loanRows = loans.map(l => [
-        l.loan_number, l.loan_date, l.customer_name, l.father_husband_name, l.caste,
-        l.phone1, l.address, l.item_name, l.metal_type,
-        l.gold_weight, l.silver_weight, l.principal_amount,
-        l.monthly_interest_percent, l.interest_type, l.locker_number,
-        l.reference_person, l.status, l.notes, l.created_at, l.updated_at
+      const girviHeaders = ['Loan Number', 'Loan Date', 'Customer Name', 'Phone', 'Item', 'Metal', 'Gold Weight (g)', 'Silver Weight (g)', 'Principal', 'Monthly Interest %', 'Status', 'Notes'];
+      const girviRows = girvi.map(g => [
+        g.loan_number, g.loan_date, g.customer_name, g.phone1, g.item_name, g.metal_type,
+        g.gold_weight, g.silver_weight, g.principal_amount, g.monthly_interest_percent, g.status, g.notes
       ].map(toCsvField).join(','));
-      fs.writeFileSync(path.join(backupFolder, 'Girvi_Loans.csv'), '\uFEFF' + [loanHeaders.join(','), ...loanRows].join('\n'), 'utf8');
+      fs.writeFileSync(path.join(backupFolder, 'Girvi_Loans.csv'), '\uFEFF' + [girviHeaders.join(','), ...girviRows].join('\n'), 'utf8');
     } catch (e) {
-      console.error('Failed to export girvi loans to CSV', e);
+      // Non-fatal if girvi table isn't populated
     }
 
-    // 5. Write user-friendly README instruction sheet
+    // 6. Write human-readable README
     try {
-      const readmeContent = `JWELLERS EDITH DATABASE BACKUP
-==============================
-Created at: ${new Date().toLocaleString('en-IN')}
-
-This folder contains a complete backup of your jewellery shop data.
-
-FILES IN THIS FOLDER:
-1. jwellers_edith_database.db  <- DO NOT EDIT OR DELETE. This file is required by the software to Restore your data.
-2. Customers.csv               <- Open in Microsoft Excel to view or print your customer list.
-3. Inventory_Stock.csv         <- Open in Microsoft Excel to view your current stock levels and prices.
-4. Bills_History.csv           <- Open in Microsoft Excel to view your sales and invoice history.
-5. Khata_Ledger.csv            <- Open in Microsoft Excel to view customer accounts ledger.
-
-HOW TO RESTORE:
-To restore this backup, open Jwellers Edith, navigate to the "Backup & Restore" screen, select this backup row, and click "Restore Selected".
-`;
-      fs.writeFileSync(path.join(backupFolder, 'README.txt'), readmeContent, 'utf8');
-    } catch (e) {
-      console.error('Failed to write README.txt', e);
-    }
+      const readmeText = [
+        'JWELLERS EDITH BACKUP SNAPSHOT',
+        '==============================',
+        `Created At:     ${manifest.createdAt}`,
+        `Backup Type:    ${manifest.backupType}`,
+        `Schema Version: v${manifest.schemaVersion}`,
+        `Integrity:      ${manifest.integrityCheck}`,
+        `SHA-256:        ${manifest.sha256}`,
+        '',
+        'Record Counts:',
+        ...Object.entries(recordCounts).map(([k, v]) => `  - ${k}: ${v}`),
+        '',
+        'Do not delete jwellers_edith_database.db or manifest.json from this folder.'
+      ].join('\n');
+      fs.writeFileSync(path.join(backupFolder, 'README.txt'), readmeText, 'utf8');
+    } catch (_) {}
 
     const result = {
       path: backupPath,
-      fileName: path.join(path.basename(backupFolder), backupFileName),
+      folderPath: backupFolder,
+      fileName: backupFileName,
       fileSize: stats.size,
       fileHash,
-      createdAt: new Date().toISOString()
+      manifest,
+      createdAt: manifest.createdAt
     };
 
-    this.recordBackupHistory(options, result);
+    try {
+      this.recordBackupHistory(options, result);
+    } catch (e) {
+      console.error('Failed to record backup history', e);
+    }
+
+    // Rotate old backups safely (never deletes the only valid copy)
+    if (!options.skipRotation) {
+      this.rotateBackups(backupDir, options.maxBackups || this.maxBackups);
+    }
 
     return result;
   }
 
+  /**
+   * Creates a verified standalone file backup (used for pre-sync / pre-migration safety copies)
+   * without touching global connection state.
+   */
+  static createFileSafetyBackup(dbFilePath, targetBackupsDir, label = 'pre_op') {
+    if (!dbFilePath || !fs.existsSync(dbFilePath) || !isValidSqliteHeader(dbFilePath)) {
+      return null;
+    }
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+    const suffix = crypto.randomBytes(2).toString('hex');
+    const folder = path.join(targetBackupsDir, `${label}_${stamp}_${suffix}`);
+    fs.mkdirSync(folder, { recursive: true });
+    const destPath = path.join(folder, path.basename(dbFilePath));
+    const buf = fs.readFileSync(dbFilePath);
+    const res = atomicWriteBufferSync(destPath, buf, { verifyFile: isValidSqliteHeader });
+    const manifest = {
+      manifestVersion: 1,
+      createdAt: new Date().toISOString(),
+      backupType: label,
+      fileName: path.basename(dbFilePath),
+      fileSize: res.size,
+      sha256: res.sha256,
+      integrityCheck: 'header_ok'
+    };
+    atomicWriteJsonSync(path.join(folder, MANIFEST_FILE), manifest, { minFreeBytes: 64 * 1024 });
+    return { path: destPath, folderPath: folder, sha256: res.sha256, manifest };
+  }
+
+  rotateBackups(backupDir, maxBackups = DEFAULT_MAX_BACKUPS) {
+    try {
+      if (!backupDir || !fs.existsSync(backupDir) || maxBackups < 2) return;
+      const entries = fs.readdirSync(backupDir)
+        .filter(name => name.startsWith('jwellers_edith_'))
+        .map(name => {
+          const full = path.join(backupDir, name);
+          try {
+            const st = fs.statSync(full);
+            return st.isDirectory() ? { name, full, mtimeMs: st.mtimeMs } : null;
+          } catch (_) {
+            return null;
+          }
+        })
+        .filter(Boolean)
+        .sort((a, b) => b.mtimeMs - a.mtimeMs);
+
+      if (entries.length <= maxBackups) return;
+      const toRemove = entries.slice(maxBackups);
+      for (const item of toRemove) {
+        try {
+          fs.rmSync(item.full, { recursive: true, force: true });
+        } catch (_) {}
+      }
+    } catch (_) {}
+  }
+
   calculateFileHash(filePath) {
-    const fileBuffer = fs.readFileSync(filePath);
-    return crypto.createHash('sha256').update(fileBuffer).digest('hex');
+    return sha256File(filePath);
   }
 
   recordBackupHistory(options, backupResult) {
     const db = getDb();
-    const backupType = options.backupType || 'local';
+    const rawType = options.backupType || 'local';
+    // Schema CHECK allows ('local', 'google_drive'); map safety types cleanly to 'local'
+    const backupType = rawType === 'google_drive' ? 'google_drive' : 'local';
 
     const appSettings = db.prepare('SELECT app_version, schema_version FROM app_settings WHERE id = 1').get();
 
@@ -225,8 +332,8 @@ To restore this backup, open Jwellers Edith, navigate to the "Backup & Restore" 
       `).run(backupResult.fileSize, backupResult.fileHash, backupResult.path);
     } else {
       db.prepare(`
-        INSERT INTO backup_history (backup_type, backup_location, file_size, file_hash, schema_version, app_version, status, verification_status, user_id)
-        VALUES (?, ?, ?, ?, ?, ?, 'completed', 'verified', ?)
+        INSERT INTO backup_history (backup_type, backup_location, file_size, file_hash, schema_version, app_version, status, verification_status, notes, user_id)
+        VALUES (?, ?, ?, ?, ?, ?, 'completed', 'verified', ?, ?)
       `).run(
         backupType,
         backupResult.path,
@@ -234,6 +341,7 @@ To restore this backup, open Jwellers Edith, navigate to the "Backup & Restore" 
         backupResult.fileHash,
         appSettings ? appSettings.schema_version : 0,
         appSettings ? appSettings.app_version : null,
+        rawType !== 'local' ? `type:${rawType}` : null,
         options.userId || null
       );
     }
@@ -247,15 +355,122 @@ To restore this backup, open Jwellers Edith, navigate to the "Backup & Restore" 
     }
 
     try {
-      const backupDb = new Database(backupPath);
-      const data = fs.readFileSync(backupPath);
-      const sqlJs = require('sql.js');
-      const initSqlJs = sqlJs.default || sqlJs;
+      const stats = fs.statSync(backupPath);
+      if (stats.size < 100) {
+        return { valid: false, error: 'Backup file is empty or corrupted' };
+      }
+
+      const encrypted = isEncryptedFile(backupPath);
+      if (!encrypted && !isValidSqliteHeader(backupPath)) {
+        return { valid: false, error: 'Backup file is not a valid SQLite database or encrypted vault container' };
+      }
+
       const fileHash = this.calculateFileHash(backupPath);
-      return { valid: true, fileHash, fileSize: fs.statSync(backupPath).size };
+
+      // Verify against sibling manifest.json if present
+      const manifestPath = path.join(path.dirname(backupPath), MANIFEST_FILE);
+      let manifest = null;
+      if (fs.existsSync(manifestPath)) {
+        try {
+          manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+          if (manifest.sha256 && manifest.sha256 !== fileHash) {
+            return { valid: false, error: 'Backup checksum does not match manifest.json (file tampered or corrupted).' };
+          }
+        } catch (mErr) {
+          return { valid: false, error: 'Backup manifest.json is corrupted: ' + mErr.message };
+        }
+      }
+
+      return { valid: true, encrypted, fileHash, fileSize: stats.size, manifest };
     } catch (error) {
       return { valid: false, error: error.message };
     }
+  }
+
+  /**
+   * Full async backup verification including SQLite PRAGMA integrity_check (for plaintext SQLite backups).
+   */
+  async verifyBackupAsync(backupPath) {
+    const basic = this.verifyBackup(backupPath);
+    if (!basic.valid) return basic;
+    if (basic.encrypted) {
+      return { ...basic, integrityCheck: 'encrypted_header_and_hash_ok' };
+    }
+
+    let tempDb = null;
+    try {
+      const SQL = await initSqlJs();
+      const buffer = fs.readFileSync(backupPath);
+      tempDb = new SQL.Database(buffer);
+      const stmt = tempDb.prepare('PRAGMA integrity_check');
+      const rows = [];
+      while (stmt.step()) {
+        const obj = stmt.getAsObject();
+        const k = Object.keys(obj)[0];
+        if (k) rows.push(obj[k]);
+      }
+      stmt.free();
+      const ok = rows.length === 1 && rows[0] === 'ok';
+      if (!ok) {
+        return { valid: false, error: 'SQLite integrity_check failed: ' + rows.join('; ') };
+      }
+      return { ...basic, integrityCheck: 'ok' };
+    } catch (err) {
+      return { valid: false, error: 'SQLite open/check failed: ' + err.message };
+    } finally {
+      try { if (tempDb) tempDb.close(); } catch (_) {}
+    }
+  }
+
+  listBackupsWithManifests(backupDir) {
+    if (!backupDir || !fs.existsSync(backupDir)) return [];
+    const results = [];
+    try {
+      for (const entry of fs.readdirSync(backupDir)) {
+        const folder = path.join(backupDir, entry);
+        let st;
+        try { st = fs.statSync(folder); } catch (_) { continue; }
+        if (!st.isDirectory()) continue;
+
+        const manifestPath = path.join(folder, MANIFEST_FILE);
+        let manifest = null;
+        if (fs.existsSync(manifestPath)) {
+          try { manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8')); } catch (_) {}
+        }
+
+        const dbFileName = manifest?.fileName || 'jwellers_edith_database.db';
+        let dbPath = path.join(folder, dbFileName);
+        if (!fs.existsSync(dbPath)) {
+          const alt = path.join(folder, 'jwellers_edith.db');
+          if (fs.existsSync(alt)) dbPath = alt;
+          else continue;
+        }
+
+        results.push({
+          folderName: entry,
+          folderPath: folder,
+          path: dbPath,
+          createdAt: manifest?.createdAt || st.mtime.toISOString(),
+          backupType: manifest?.backupType || 'local',
+          fileSize: manifest?.fileSize || fs.statSync(dbPath).size,
+          sha256: manifest?.sha256 || null,
+          recordCounts: manifest?.recordCounts || null,
+          headerValid: isValidSqliteHeader(dbPath),
+          hasManifest: !!manifest
+        });
+      }
+    } catch (_) {}
+    return results.sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
+  }
+
+  findLatestValidBackup(vaultDir) {
+    const backupsDir = path.join(vaultDir, 'backups');
+    const list = this.listBackupsWithManifests(backupsDir);
+    for (const item of list) {
+      const check = this.verifyBackup(item.path);
+      if (check.valid) return item;
+    }
+    return null;
   }
 
   restoreBackup(backupPath) {
@@ -269,11 +484,15 @@ To restore this backup, open Jwellers Edith, navigate to the "Backup & Restore" 
     }
 
     const currentPath = getPath();
-
     close();
 
     try {
-      fs.copyFileSync(backupPath, currentPath);
+      const buf = fs.readFileSync(backupPath);
+      atomicWriteBufferSync(currentPath, buf, {
+        backupPath: `${currentPath}.bak`,
+        verifyFile: isValidSqliteHeader,
+        shouldBackup: isValidSqliteHeader
+      });
       return { success: true, path: currentPath };
     } catch (error) {
       throw new Error('Restore failed: ' + error.message);

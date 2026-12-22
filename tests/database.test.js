@@ -64,13 +64,13 @@ async function runTests() {
       const tableNames = tables.map(t => t.name);
 
       const expectedTables = [
-        'activity_logs', 'app_settings', 'backup_history', 'bill_items', 'bills',
+        'activity_logs', 'app_settings', 'authorized_devices', 'backup_history', 'bill_items', 'bills',
         'categories', 'communication_logs', 'customers', 'girvi_import_batches',
-        'girvi_items', 'girvi_loans', 'girvi_payments', 'inventory_movements',
+        'girvi_loans', 'girvi_transactions', 'inventory_movements',
         'khata_transactions', 'membership_levels', 'migration_batches',
         'payment_allocations', 'payments', 'permissions', 'product_types',
         'products', 'role_permissions', 'roles', 'schema_migrations',
-        'shop_settings', 'suppliers', 'sync_outbox', 'user_permissions', 'users'
+        'shop_settings', 'suppliers', 'sync_outbox', 'sync_tombstones', 'user_permissions', 'users'
       ];
 
       for (const t of expectedTables) {
@@ -78,7 +78,7 @@ async function runTests() {
       }
 
       const filteredNames = tableNames.filter(n => n !== 'sqlite_sequence');
-      assertEqual(filteredNames.length, expectedTables.length, 'All 29 tables created');
+      assertEqual(filteredNames.length, expectedTables.length, `All ${expectedTables.length} tables created`);
 
       const ownerRoleId = db.prepare("SELECT id FROM roles WHERE name = 'owner'").get().id;
       db.prepare(`INSERT INTO users (username, password_hash, display_name, role_id, is_active)
@@ -606,8 +606,14 @@ async function runTests() {
       assert(history !== null, 'Backup history recorded');
       assertEqual(history.status, 'completed', 'Backup status completed');
 
-      if (fs.existsSync(backup.path)) fs.unlinkSync(backup.path);
-      if (fs.existsSync(backupDir)) fs.rmdirSync(backupDir);
+      if (backup.folderPath && fs.existsSync(backup.folderPath)) {
+        fs.rmSync(backup.folderPath, { recursive: true, force: true });
+      } else if (fs.existsSync(backup.path)) {
+        fs.unlinkSync(backup.path);
+      }
+      if (fs.existsSync(backupDir) && fs.readdirSync(backupDir).length === 0) {
+        fs.rmdirSync(backupDir);
+      }
     } catch (err) {
       console.error('  ERROR:', err.message);
       failed++;
@@ -619,6 +625,14 @@ async function runTests() {
   await testGroup('Cleanup', () => {
     try {
       const db = connection.getDb();
+      const testCust = db.prepare("SELECT id FROM customers WHERE customer_id = 'TEST-CUST-001'").get();
+      if (testCust) {
+        db.prepare('DELETE FROM khata_transactions WHERE customer_id = ?').run(testCust.id);
+        db.prepare('DELETE FROM payment_allocations WHERE payment_id IN (SELECT id FROM payments WHERE customer_id = ?)').run(testCust.id);
+        db.prepare('DELETE FROM payments WHERE customer_id = ?').run(testCust.id);
+        db.prepare('DELETE FROM bill_items WHERE bill_id IN (SELECT id FROM bills WHERE customer_id = ?)').run(testCust.id);
+        db.prepare('DELETE FROM bills WHERE customer_id = ?').run(testCust.id);
+      }
       db.prepare(`DELETE FROM customers WHERE customer_id = 'TEST-CUST-001'`).run();
       const deleted = db.prepare("SELECT * FROM customers WHERE customer_id = 'TEST-CUST-001'").get();
       assert(!deleted, 'Test customer cleaned up');

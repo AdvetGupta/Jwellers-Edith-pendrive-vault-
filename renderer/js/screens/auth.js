@@ -20,11 +20,16 @@ const AUTH_SCREEN = {
     `;
   },
 
-  _renderLoginForm() {
+  _renderLoginForm(opts = {}) {
+    const readOnly = !!opts.readOnly;
+    const hasOwner = !!opts.hasOwner;
     return `
       <div class="auth-card">
         <h2>Welcome Back</h2>
         <p class="auth-subtitle">Sign in to your account</p>
+        ${readOnly ? `<div class="alert" style="background:rgba(243,156,18,0.12);border:1px solid rgba(243,156,18,0.35);color:#d68910;font-size:12px;margin-bottom:14px;padding:10px 12px;border-radius:6px;">
+          Read-only / Storage not connected. Connect your storage drive to sign in, or configure a new drive below.
+        </div>` : ''}
         <div id="auth-alert"></div>
         <form id="login-form" onsubmit="return false">
           <div class="form-group">
@@ -40,18 +45,65 @@ const AUTH_SCREEN = {
           </div>
           <button type="submit" id="login-btn" class="btn btn-primary btn-lg" style="width:100%;margin-top:8px">Sign In</button>
         </form>
-        <div class="auth-footer" style="margin-top:20px;">
-          <a id="goto-create-owner">Create Owner Account</a>
+        <div class="auth-footer" style="margin-top:18px;display:flex;flex-direction:column;gap:8px;align-items:center;">
+          ${(!readOnly && !hasOwner) ? `<a id="goto-create-owner">Create Owner Account</a>` : ''}
+          ${readOnly ? `<a id="goto-setup-drive" style="font-weight:600;">Setup First Storage Drive</a>` : ''}
         </div>
       </div>
     `;
   },
 
-  _renderCreateOwnerForm() {
+  _renderUnlockDriveForm(driveLetter) {
+    return `
+      <div class="auth-card">
+        <h2>Unlock Storage Drive</h2>
+        <p class="auth-subtitle">Drive ${this._escapeHtml(driveLetter || '')} is encrypted (AES-256-GCM)</p>
+        <div id="auth-alert"></div>
+        <form id="unlock-drive-form" onsubmit="return false">
+          <div class="form-group">
+            <label for="unlock-password">Storage Password</label>
+            <div class="password-wrapper">
+              <input type="password" id="unlock-password" class="form-control" placeholder="Enter encryption password" autofocus>
+              <button type="button" class="password-toggle" id="toggle-unlock-pw" tabindex="-1">Show</button>
+            </div>
+          </div>
+          <button type="submit" id="unlock-btn" class="btn btn-primary btn-lg" style="width:100%;margin-top:8px">Unlock Drive</button>
+        </form>
+      </div>
+    `;
+  },
+
+  _renderSetupDriveForm() {
+    return `
+      <div class="auth-card">
+        <h2>Setup Storage Drive</h2>
+        <p class="auth-subtitle">Select a removable drive to create your encrypted storage</p>
+        <div id="auth-alert"></div>
+        <form id="setup-drive-form" onsubmit="return false">
+          <div class="form-group">
+            <label for="setup-drive-select">Removable Drive</label>
+            <select id="setup-drive-select" class="form-control">
+              <option value="">Scanning drives...</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label for="setup-drive-enc-pw">Storage Encryption Password (optional, recommended)</label>
+            <input type="password" id="setup-drive-enc-pw" class="form-control" placeholder="At least 6 characters (AES-256-GCM)" autocomplete="new-password">
+          </div>
+          <button type="submit" id="setup-drive-btn" class="btn btn-primary btn-lg" style="width:100%;margin-top:8px">Initialize Storage Drive</button>
+        </form>
+        <div class="auth-footer" style="margin-top:16px;">
+          <a id="goto-login-from-setup">Back to Sign In</a>
+        </div>
+      </div>
+    `;
+  },
+
+  _renderCreateOwnerForm(opts = {}) {
     return `
       <div class="auth-card">
         <h2>Welcome to Jwellers Edith</h2>
-        <p class="auth-subtitle">Create your Owner account to get started</p>
+        <p class="auth-subtitle">One-time Owner setup on drive ${this._escapeHtml(opts.driveLetter || '')}</p>
         <div id="auth-alert"></div>
         <form id="create-owner-form" onsubmit="return false">
           <div class="form-group">
@@ -80,25 +132,105 @@ const AUTH_SCREEN = {
               <button type="button" class="password-toggle" id="toggle-password2" tabindex="-1">Show</button>
             </div>
           </div>
+          ${!opts.isEncrypted ? `
+          <div class="form-group" style="display:flex;align-items:center;gap:8px;margin-top:6px;">
+            <input type="checkbox" id="owner-encrypt-drive" checked>
+            <label for="owner-encrypt-drive" style="margin:0;font-size:12px;cursor:pointer;">Encrypt storage drive with this password (AES-256-GCM)</label>
+          </div>` : ''}
           <button type="submit" id="create-owner-btn" class="btn btn-primary btn-lg" style="width:100%;margin-top:8px">Create Owner Account</button>
         </form>
-        <div class="auth-footer" style="margin-top:20px;">
-          Already have an account? <a id="goto-login">Sign In</a>
-        </div>
       </div>
     `;
   },
 
-  showLogin() {
+  showLogin(opts = {}) {
     const el = document.getElementById('auth-right');
-    if (el) el.innerHTML = this._renderLoginForm();
+    if (el) el.innerHTML = this._renderLoginForm(opts);
     this._bindLoginEvents();
     this._bindAuthThemeToggle();
   },
 
-  showCreateOwner() {
+  showUnlockDrive(driveLetter) {
     const el = document.getElementById('auth-right');
-    if (el) el.innerHTML = this._renderCreateOwnerForm();
+    if (el) el.innerHTML = this._renderUnlockDriveForm(driveLetter);
+    const toggle = document.getElementById('toggle-unlock-pw');
+    const pwInput = document.getElementById('unlock-password');
+    toggle?.addEventListener('click', () => {
+      const isPw = pwInput.type === 'password';
+      pwInput.type = isPw ? 'text' : 'password';
+      toggle.textContent = isPw ? 'Hide' : 'Show';
+    });
+    document.getElementById('unlock-drive-form')?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const btn = document.getElementById('unlock-btn');
+      const pw = pwInput.value;
+      if (!pw) { this._showError('Enter your storage password.'); return; }
+      btn.disabled = true; btn.textContent = 'Unlocking...';
+      try {
+        const res = await API.invoke('vault:unlock', { password: pw });
+        if (res && res.success) {
+          APP._applyVaultState(res.state);
+          await APP_STATE.initialize();
+          APP.render();
+        } else {
+          this._showError(res?.error || 'Could not unlock storage drive.');
+        }
+      } catch (err) {
+        this._showError(err.message || 'Unlock failed.');
+      } finally {
+        btn.disabled = false; btn.textContent = 'Unlock Drive';
+      }
+    });
+    this._bindAuthThemeToggle();
+  },
+
+  async showSetupDrive() {
+    const el = document.getElementById('auth-right');
+    if (el) el.innerHTML = this._renderSetupDriveForm();
+    const sel = document.getElementById('setup-drive-select');
+    try {
+      const drives = await API.invoke('vault:listDrives') || [];
+      if (drives.length > 0) {
+        sel.innerHTML = '<option value="">-- Choose Removable Drive --</option>' +
+          drives.map(d => `<option value="${this._escapeHtml(d.driveLetter)}">${this._escapeHtml(d.driveLetter)} (${this._escapeHtml(d.label || 'Removable Drive')}${d.hasVault ? ' - Existing data' : ''})</option>`).join('');
+      } else {
+        sel.innerHTML = '<option value="">No removable drives detected (Insert USB)</option>';
+      }
+    } catch (_) {
+      sel.innerHTML = '<option value="">Insert USB Drive...</option>';
+    }
+
+    document.getElementById('goto-login-from-setup')?.addEventListener('click', () => this.showLogin({ readOnly: true }));
+    document.getElementById('setup-drive-form')?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const driveLetter = sel.value;
+      const encryptionPassword = document.getElementById('setup-drive-enc-pw').value || null;
+      if (!driveLetter) { this._showError('Select a removable drive.'); return; }
+      if (encryptionPassword && encryptionPassword.length < 6) { this._showError('Encryption password must be at least 6 characters.'); return; }
+
+      const btn = document.getElementById('setup-drive-btn');
+      btn.disabled = true; btn.textContent = 'Initializing...';
+      try {
+        const res = await API.invoke('vault:init', { driveLetter, shopName: 'Jwellers Edith', encryptionPassword });
+        if (res && res.success) {
+          APP._applyVaultState(res.state);
+          await APP_STATE.initialize();
+          APP.render();
+        } else {
+          this._showError(res?.error || 'Drive initialization failed.');
+        }
+      } catch (err) {
+        this._showError(err.message || 'Drive initialization failed.');
+      } finally {
+        btn.disabled = false; btn.textContent = 'Initialize Storage Drive';
+      }
+    });
+    this._bindAuthThemeToggle();
+  },
+
+  showCreateOwner(opts = {}) {
+    const el = document.getElementById('auth-right');
+    if (el) el.innerHTML = this._renderCreateOwnerForm(opts);
     this._bindCreateOwnerEvents();
     this._bindAuthThemeToggle();
   },
@@ -147,6 +279,9 @@ const AUTH_SCREEN = {
     document.getElementById('goto-create-owner')?.addEventListener('click', () => {
       this.showCreateOwner();
     });
+    document.getElementById('goto-setup-drive')?.addEventListener('click', () => {
+      this.showSetupDrive();
+    });
   },
 
   _bindCreateOwnerEvents() {
@@ -193,6 +328,13 @@ const AUTH_SCREEN = {
 
       try {
         const result = await API.invoke('admin:createOwner', { displayName: name, username, password, phone: phone || undefined, referenceCode: '15112006' });
+        const wantEncrypt = document.getElementById('owner-encrypt-drive')?.checked;
+        if (wantEncrypt) {
+          const encRes = await API.invoke('vault:enableEncryption', { password });
+          if (!encRes || !encRes.success) {
+            console.warn('Vault encryption notice:', encRes?.error);
+          }
+        }
         this._showSuccess('Owner account created! Redirecting to shop setup...');
         setTimeout(async () => {
           const loginResult = await API.invoke('auth:login', { username, password });
@@ -200,7 +342,7 @@ const AUTH_SCREEN = {
           APP_STATE.set('token', loginResult.token);
           APP_STATE.set('user', loginResult.user);
           await this._redirectAfterLogin();
-        }, 1200);
+        }, 1000);
       } catch (err) {
         this._showError(err.message || 'Failed to create owner');
       } finally {

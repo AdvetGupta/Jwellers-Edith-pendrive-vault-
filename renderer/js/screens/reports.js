@@ -166,7 +166,7 @@ const REPORTS_SCREEN = {
 
   async exportGirviCsv() {
     try {
-      const loans = await API.invoke('girvi:search', { page: 1, pageSize: 10000 });
+      const loans = await API.invoke('girvi:search', { page: 1, pageSize: 100000 });
       if (!loans || !loans.data || loans.data.length === 0) {
         alert('No Girvi records found to export.');
         return;
@@ -188,7 +188,7 @@ const REPORTS_SCREEN = {
 
   async exportKhataCsv() {
     try {
-      const khata = await API.invoke('khata:search', { page: 1, pageSize: 10000 });
+      const khata = await API.invoke('khata:search', { page: 1, pageSize: 100000 });
       if (!khata || !khata.data || khata.data.length === 0) {
         alert('No Khata records found to export.');
         return;
