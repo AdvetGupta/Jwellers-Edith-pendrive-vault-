@@ -10,8 +10,13 @@ const DASHBOARD_SCREEN = {
       <div class="app-layout">
         <aside class="sidebar">
           <div class="sidebar-header">
-            <h2>Jwellers Edith</h2>
-            <div class="sidebar-creator">AD's Creation</div>
+            <div style="display:flex;align-items:center;gap:10px;">
+              <img src="../assets/icon.png" alt="Jwellers Edith" style="width:32px;height:32px;border-radius:8px;object-fit:cover;flex-shrink:0;">
+              <div>
+                <h2 style="margin:0;">Jwellers Edith</h2>
+                <div class="sidebar-creator">AD's Creation</div>
+              </div>
+            </div>
           </div>
           <nav class="sidebar-nav">
             ${this._renderNav()}

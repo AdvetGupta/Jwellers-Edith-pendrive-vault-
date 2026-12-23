@@ -34,12 +34,21 @@ const API = {
     }
     const result = await window.jwellersEdith.invoke(channel, payload);
     if (result && result.success === false) {
-      const err = new Error(result.error.message);
-      err.code = result.error.code;
-      err.details = result.error.details;
+      const errObj = result.error;
+      const msg = typeof errObj === 'string'
+        ? errObj
+        : (errObj && errObj.message ? errObj.message : 'Operation failed');
+      const err = new Error(msg);
+      if (errObj && typeof errObj === 'object') {
+        err.code = errObj.code;
+        err.details = errObj.details;
+      }
       throw err;
     }
-    return result && result.success !== undefined ? result.data : result;
+    if (result && result.success === true) {
+      return Object.prototype.hasOwnProperty.call(result, 'data') ? result.data : result;
+    }
+    return result;
   },
 
   on(channel, callback) {

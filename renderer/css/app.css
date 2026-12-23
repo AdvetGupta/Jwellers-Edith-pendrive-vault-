@@ -43,6 +43,11 @@
   align-items: center;
 }
 
+.sidebar.collapsed .sidebar-header > div {
+  gap: 0 !important;
+  justify-content: center;
+}
+
 .sidebar.collapsed .sidebar-footer {
   padding: 12px 6px;
   display: flex;

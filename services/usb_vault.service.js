@@ -53,6 +53,8 @@ class UsbVaultService extends EventEmitter {
     this.watcherTimer = null;
     this.pollIntervalMs = 400;
     this.isProcessing = false;
+    this._busyOps = 0;
+    this._consecutiveMisses = 0;
     this.lastError = null;
     this.lastIntegrity = null;
     this.lastBackupAt = null;
@@ -372,15 +374,21 @@ class UsbVaultService extends EventEmitter {
     if (this.status !== 'MOUNTED' || !this.activeVault) {
       throw new Error('Connect your storage drive before enabling encryption.');
     }
-    const db = connection.getDb();
-    const res = db.enableEncryption(password);
+    this._busyOps++;
     try {
-      const sigData = JSON.parse(fs.readFileSync(this.activeVault.sigPath, 'utf8'));
-      sigData.encrypted = true;
-      atomicWriteJsonSync(this.activeVault.sigPath, sigData, { minFreeBytes: 64 * 1024 });
-    } catch (_) {}
-    logger.info(`[UsbVault] AES-256-GCM encryption enabled on ${this.activeVault.driveLetter}`);
-    return { ...res, state: this.getVaultState() };
+      const db = connection.getDb();
+      const res = db.enableEncryption(password);
+      try {
+        const sigData = JSON.parse(fs.readFileSync(this.activeVault.sigPath, 'utf8'));
+        sigData.encrypted = true;
+        atomicWriteJsonSync(this.activeVault.sigPath, sigData, { minFreeBytes: 64 * 1024 });
+      } catch (_) {}
+      this._consecutiveMisses = 0;
+      logger.info(`[UsbVault] AES-256-GCM encryption enabled on ${this.activeVault.driveLetter}`);
+      return { ...res, state: this.getVaultState() };
+    } finally {
+      this._busyOps = Math.max(0, this._busyOps - 1);
+    }
   }
 
   /**
@@ -440,12 +448,13 @@ class UsbVaultService extends EventEmitter {
     this.pollIntervalMs = intervalMs;
 
     this.watcherTimer = setInterval(async () => {
-      if (this.isProcessing) return;
+      if (this.isProcessing || this._busyOps > 0) return;
       this.isProcessing = true;
 
       try {
         if (this.status === 'MOUNTED' && this.activeVault) {
           let isConnected = false;
+          let identityMismatch = false;
           try {
             await fs.promises.access(this.activeVault.dbPath, fs.constants.F_OK);
             await fs.promises.access(this.activeVault.sigPath, fs.constants.F_OK);
@@ -453,19 +462,37 @@ class UsbVaultService extends EventEmitter {
             const sigData = JSON.parse(rawSig);
             if (this.verifySignature(sigData) && sigData.vaultId === this.activeVault.vaultId) {
               isConnected = true;
+              this._consecutiveMisses = 0;
             } else {
-              // Different vault or tampered signature detected on active letter
-              await this.unmountVault({
-                emergency: true,
-                reason: 'Active storage drive identity changed or signature invalid'
-              });
-              return;
+              identityMismatch = true;
             }
           } catch (_) {
             isConnected = false;
           }
 
+          // Re-check once before unmounting in case an atomic write/rename happened mid-tick
+          if (this._busyOps > 0) {
+            return;
+          }
+
+          if (identityMismatch) {
+            this._consecutiveMisses++;
+            if (this._consecutiveMisses >= 2) {
+              this._consecutiveMisses = 0;
+              await this.unmountVault({
+                emergency: true,
+                reason: 'Active storage drive identity changed or signature invalid'
+              });
+            }
+            return;
+          }
+
           if (!isConnected) {
+            this._consecutiveMisses++;
+            if (this._consecutiveMisses < 2) {
+              return;
+            }
+            this._consecutiveMisses = 0;
             // Check if the same vaultId reappeared under a different drive letter
             const movedVault = await this.scanForAuthorizedVaultAsync(this.activeVault.vaultId);
             if (movedVault && movedVault.driveRoot !== this.activeVault.driveRoot) {

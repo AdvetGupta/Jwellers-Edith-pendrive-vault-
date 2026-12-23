@@ -1,5 +1,5 @@
 {
-  "name": "jwellers-edith",
+  "name": "jwellers-edith-vault",
   "version": "2.0.0",
   "description": "Jwellers Edith - Zero-Trace Offline Hardware Vault Architecture",
   "main": "backend/main.js",

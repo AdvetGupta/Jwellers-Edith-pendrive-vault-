@@ -29,12 +29,17 @@ function registerUpdaterIpc() {
     }
   });
 
-  ipcMain.handle('updater:openRelease', async (event, url) => {
+  ipcMain.handle('updater:openRelease', async (event, payload) => {
+    const rawUrl = typeof payload === 'string' ? payload : (payload && typeof payload.url === 'string' ? payload.url : '');
     if (
-      typeof url === 'string' &&
-      (url.startsWith('https://github.com/AdvetGupta/') || url.startsWith('https://objects.githubusercontent.com/'))
+      rawUrl &&
+      (
+        rawUrl.startsWith('https://github.com/AdvetGupta/') ||
+        rawUrl.startsWith('https://objects.githubusercontent.com/') ||
+        rawUrl.startsWith('https://release-assets.githubusercontent.com/')
+      )
     ) {
-      await shell.openExternal(url);
+      await shell.openExternal(rawUrl);
       return { success: true };
     }
     return { success: false, error: 'Invalid release URL' };

@@ -10,6 +10,9 @@ let volatileUserDataDir = null;
 
 const PRELOAD_PATH = path.join(__dirname, 'preload.js');
 const RENDERER_PATH = path.join(__dirname, '..', 'renderer', 'index.html');
+const APP_ICON_ICO = path.join(__dirname, '..', 'assets', 'icon.ico');
+const APP_ICON_PNG = path.join(__dirname, '..', 'assets', 'icon.png');
+const APP_ICON_PATH = fs.existsSync(APP_ICON_ICO) ? APP_ICON_ICO : (fs.existsSync(APP_ICON_PNG) ? APP_ICON_PNG : undefined);
 
 // Configure Zero-Trace PC Hardening on Electron app before ready
 if (process.versions && process.versions.electron) {
@@ -51,6 +54,7 @@ function createWindow() {
     minWidth: 1040,
     minHeight: 720,
     title: 'Jwellers Edith',
+    icon: APP_ICON_PATH,
     backgroundColor: '#0a0c0f',
     webPreferences: {
       preload: PRELOAD_PATH,

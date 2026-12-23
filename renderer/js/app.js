@@ -287,7 +287,25 @@ const APP = {
     }
   },
 
+  _checkedUpdateOnce: false,
+
+  _scheduleStartupUpdateCheck() {
+    if (this._checkedUpdateOnce) return;
+    this._checkedUpdateOnce = true;
+    setTimeout(async () => {
+      try {
+        const info = await API.invoke('updater:check');
+        if (info && info.hasUpdate && typeof Toast !== 'undefined') {
+          Toast.show(`Update available: v${info.latestVersion}. Go to Settings → Check for Updates.`, 'info');
+        }
+      } catch (_) {
+        // Silent when offline or unreachable
+      }
+    }, 4000);
+  },
+
   _bindVaultTopBarControls() {
+    this._scheduleStartupUpdateCheck();
     // Click on Storage status pill opens Backup & Storage Screen
     document.getElementById('vault-status-pill')?.addEventListener('click', () => {
       if (typeof DASHBOARD_SCREEN !== 'undefined' && DASHBOARD_SCREEN.navigate) {

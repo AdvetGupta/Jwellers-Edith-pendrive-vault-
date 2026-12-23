@@ -7,7 +7,7 @@ const AUTH_SCREEN = {
         </button>
         <div class="auth-left">
           <div class="auth-brand">
-            <div class="auth-brand-icon">JE</div>
+            <div class="auth-brand-icon"><img src="../assets/icon.png" alt="Jwellers Edith"></div>
             <h1>Jwellers Edith</h1>
             <p>Professional Jewellery Shop Management</p>
             <div class="brand-subtle">AD's Creation</div>
@@ -351,30 +351,58 @@ const AUTH_SCREEN = {
       }
 
       btn.disabled = true;
-      btn.textContent = 'Creating...';
+      btn.textContent = 'Creating account...';
+      const yieldUi = () => new Promise(r => setTimeout(r, 30));
 
+      let ownerCreated = false;
+      let encryptError = null;
+      let redirected = false;
       try {
-        const result = await API.invoke('admin:createOwner', { displayName: name, username, password, phone: phone || undefined });
+        await yieldUi();
+        await API.invoke('admin:createOwner', { displayName: name, username, password, phone: phone || undefined });
+        ownerCreated = true;
+
         const wantEncrypt = document.getElementById('owner-encrypt-drive')?.checked;
         if (wantEncrypt) {
-          const encRes = await API.invoke('vault:enableEncryption', { password });
-          if (!encRes || !encRes.success) {
-            console.warn('Vault encryption notice:', encRes?.error);
+          btn.textContent = 'Encrypting storage drive...';
+          await yieldUi();
+          try {
+            const encRes = await API.invoke('vault:enableEncryption', { password });
+            if (encRes && encRes.state && typeof APP !== 'undefined' && APP._applyVaultState) {
+              APP._applyVaultState(encRes.state);
+            }
+          } catch (encErr) {
+            encryptError = encErr.message || 'Could not encrypt storage drive';
+            console.warn('Vault encryption notice:', encryptError);
           }
         }
-        this._showSuccess('Owner account created! Redirecting to shop setup...');
-        setTimeout(async () => {
-          const loginResult = await API.invoke('auth:login', { username, password });
-          API.setToken(loginResult.token);
-          APP_STATE.set('token', loginResult.token);
-          APP_STATE.set('user', loginResult.user);
-          await this._redirectAfterLogin();
-        }, 1000);
+
+        btn.textContent = 'Signing in...';
+        this._showSuccess(encryptError
+          ? `Owner account created (encryption skipped: ${encryptError}). Signing in...`
+          : 'Owner account created! Signing in...');
+        await yieldUi();
+
+        const loginResult = await API.invoke('auth:login', { username, password });
+        API.setToken(loginResult.token);
+        APP_STATE.set('token', loginResult.token);
+        APP_STATE.set('user', loginResult.user);
+        redirected = true;
+        await this._redirectAfterLogin();
       } catch (err) {
+        if (ownerCreated && !redirected) {
+          this._showError(`Owner account was created, but auto sign-in failed: ${err.message || 'Please sign in manually.'}`);
+          btn.disabled = false;
+          btn.textContent = 'Sign In';
+          setTimeout(() => this.showLogin({ readOnly: false, hasOwner: true }), 1500);
+          return;
+        }
         this._showError(err.message || 'Failed to create owner');
       } finally {
-        btn.disabled = false;
-        btn.textContent = 'Create Owner Account';
+        if (!redirected && !ownerCreated) {
+          btn.disabled = false;
+          btn.textContent = 'Create Owner Account';
+        }
       }
     });
 

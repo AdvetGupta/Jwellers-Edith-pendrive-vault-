@@ -1,0 +1,41 @@
+name: Build & Publish Windows Release
+
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release-windows:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install dependencies
+        run: npm install
+
+      - name: Run automated verification tests
+        shell: bash
+        run: |
+          set -e
+          node tests/khata.test.js
+          node tests/final_hardening.test.js
+          node tests/security_and_onboarding.test.js
+          node tests/vault_reliability.test.js
+          node tests/vault.test.js
+
+      - name: Build and publish Windows installer (.exe + blockmap + latest.yml)
+        env:
+          GH_TOKEN: ${{ secrets.RELEASES_TOKEN || github.token }}
+        run: npx electron-builder --win --publish always
