@@ -97,8 +97,47 @@ const AUTH_SCREEN = {
           <button type="submit" id="setup-drive-btn" class="btn btn-primary btn-lg" style="width:100%;margin-top:8px">Initialize Storage Drive</button>
         </form>
         <div class="auth-footer" style="margin-top:16px;display:flex;justify-content:center;gap:14px;flex-wrap:wrap;">
+          <a id="goto-import-from-setup">Import Old Data (.db)</a>
           <a id="goto-login-from-setup">${backLabel}</a>
           ${opts.fromCreateOwner ? `<a id="goto-readonly-from-setup">Sign In Screen</a>` : ''}
+        </div>
+      </div>
+    `;
+  },
+
+  _renderImportLegacyForm() {
+    return `
+      <div class="auth-card">
+        <h2>Import Old Data</h2>
+        <p class="auth-subtitle">Move your existing local .db database directly onto a USB drive</p>
+        <div id="auth-alert"></div>
+        <form id="auth-import-legacy-form" onsubmit="return false">
+          <div class="form-group">
+            <label for="auth-legacy-path">Old Database File (.db)</label>
+            <div style="display:flex;gap:8px;">
+              <input type="text" id="auth-legacy-path" class="form-control" placeholder="Select old jwellers_edith.db...">
+              <button type="button" class="btn btn-sm btn-outline" id="auth-legacy-browse" style="white-space:nowrap;">Browse</button>
+              <button type="button" class="btn btn-sm btn-outline" id="auth-legacy-scan" style="white-space:nowrap;">Scan</button>
+            </div>
+          </div>
+          <div class="form-group">
+            <label for="auth-legacy-drive">Target USB Drive</label>
+            <select id="auth-legacy-drive" class="form-control">
+              <option value="">Scanning drives...</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label for="auth-legacy-pw">Encryption Password (optional)</label>
+            <input type="password" id="auth-legacy-pw" class="form-control" placeholder="At least 6 characters (AES-256-GCM)" autocomplete="new-password">
+          </div>
+          <div class="form-group" style="display:flex;align-items:center;gap:8px;margin-top:4px;">
+            <input type="checkbox" id="auth-legacy-overwrite">
+            <label for="auth-legacy-overwrite" style="margin:0;font-size:12px;cursor:pointer;">Replace existing data on drive (safety backup created first)</label>
+          </div>
+          <button type="submit" id="auth-legacy-submit" class="btn btn-primary btn-lg" style="width:100%;margin-top:8px">Import & Verify</button>
+        </form>
+        <div class="auth-footer" style="margin-top:16px;display:flex;justify-content:center;gap:14px;">
+          <a id="goto-setup-from-import">← Back to Drive Setup</a>
         </div>
       </div>
     `;
@@ -212,6 +251,9 @@ const AUTH_SCREEN = {
       sel.innerHTML = '<option value="">Insert USB Drive...</option>';
     }
 
+    document.getElementById('goto-import-from-setup')?.addEventListener('click', () => {
+      this.showImportLegacy(opts);
+    });
     document.getElementById('goto-login-from-setup')?.addEventListener('click', () => {
       if (opts.fromCreateOwner && opts.ownerOpts) {
         this.showCreateOwner(opts.ownerOpts);
@@ -249,6 +291,100 @@ const AUTH_SCREEN = {
         this._showError(err.message || 'Drive initialization failed.');
       } finally {
         btn.disabled = false; btn.textContent = 'Initialize Storage Drive';
+      }
+    });
+    this._bindAuthThemeToggle();
+  },
+
+  async showImportLegacy(returnOpts = {}) {
+    const el = document.getElementById('auth-right');
+    if (el) el.innerHTML = this._renderImportLegacyForm();
+    const sel = document.getElementById('auth-legacy-drive');
+    const pathInp = document.getElementById('auth-legacy-path');
+    try {
+      const drives = await API.invoke('vault:listDrives') || [];
+      if (drives.length > 0) {
+        sel.innerHTML = '<option value="">-- Choose Removable Drive --</option>' +
+          drives.map(d => `<option value="${this._escapeHtml(d.driveLetter)}" data-has-vault="${d.hasVault ? '1' : '0'}">${this._escapeHtml(d.driveLetter)} (${this._escapeHtml(d.label || 'Removable Drive')}${d.hasVault ? ' • Has existing data' : ' • Empty'})</option>`).join('');
+      } else {
+        sel.innerHTML = '<option value="">No removable drives detected (Insert USB)</option>';
+      }
+    } catch (_) {
+      sel.innerHTML = '<option value="">Insert USB Drive...</option>';
+    }
+
+    document.getElementById('auth-legacy-browse')?.addEventListener('click', async () => {
+      const res = await API.invoke('vault:pickLegacyDb');
+      if (res && res.success && res.filePath && pathInp) pathInp.value = res.filePath;
+    });
+
+    document.getElementById('auth-legacy-scan')?.addEventListener('click', async () => {
+      try {
+        const res = await API.invoke('vault:detectLegacy');
+        const dbs = res && res.databases ? res.databases.filter(d => d.valid) : [];
+        if (dbs.length === 0) {
+          this._showError('No old local database found automatically. Use Browse to pick a .db file.');
+          return;
+        }
+        if (pathInp) pathInp.value = dbs[0].path;
+        this._showSuccess(`Found ${dbs[0].counts.customers} customers, ${dbs[0].counts.bills} bills, ${dbs[0].counts.girvi_loans} girvi loans (schema v${dbs[0].schemaVersion}).`);
+      } catch (err) {
+        this._showError(err.message || 'Scan failed');
+      }
+    });
+
+    document.getElementById('goto-setup-from-import')?.addEventListener('click', () => {
+      this.showSetupDrive(returnOpts);
+    });
+
+    document.getElementById('auth-import-legacy-form')?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const sourceDbPath = (pathInp?.value || '').trim();
+      const targetDrive = sel?.value || '';
+      const encryptionPassword = document.getElementById('auth-legacy-pw')?.value || null;
+      const allowOverwriteExisting = !!document.getElementById('auth-legacy-overwrite')?.checked;
+      const btn = document.getElementById('auth-legacy-submit');
+
+      if (!sourceDbPath) { this._showError('Select an old .db file.'); return; }
+      if (!targetDrive) { this._showError('Select a removable USB drive.'); return; }
+      if (encryptionPassword && encryptionPassword.length < 6) {
+        this._showError('Encryption password must be at least 6 characters.');
+        return;
+      }
+
+      btn.disabled = true;
+      btn.textContent = 'Importing & Verifying...';
+      try {
+        const res = await API.invoke('vault:importLegacy', {
+          sourceDbPath,
+          targetDrive,
+          encryptionPassword,
+          removeOriginal: false,
+          allowOverwriteExisting
+        });
+        if (res && res.success) {
+          const r = res.result;
+          this._showSuccess(`Imported ${r.recordCounts.customers} customers, ${r.recordCounts.bills} bills, ${r.recordCounts.girvi_loans} girvi! Loading drive...`);
+          setTimeout(async () => {
+            try {
+              const status = await API.invoke('vault:status');
+              if (status && typeof APP !== 'undefined') {
+                APP._applyVaultState(status);
+                await APP_STATE.initialize();
+                APP.render();
+              }
+            } catch (_) {
+              this.showLogin({ readOnly: false, hasOwner: true });
+            }
+          }, 900);
+        } else {
+          this._showError(res?.error || 'Import failed.');
+        }
+      } catch (err) {
+        this._showError(err.message || 'Import failed.');
+      } finally {
+        btn.disabled = false;
+        btn.textContent = 'Import & Verify';
       }
     });
     this._bindAuthThemeToggle();

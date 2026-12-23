@@ -71,34 +71,62 @@ const BACKUP_SCREEN = {
             </button>
             <input type="password" id="sync-remote-password" placeholder="2nd drive password (if encrypted)" style="min-width:190px;background:var(--bg-card);color:var(--text);border:1px solid var(--border);border-radius:6px;padding:5px 8px;font-size:12px;">
           </div>
-          <div id="storage-sync-result" style="display:none;padding:12px 14px;background:var(--bg-secondary);border:1px solid var(--border);border-radius:8px;font-size:13px;"></div>
+          <div id="storage-sync-result" style="display:none;margin-top:10px;padding:12px 14px;background:var(--bg-secondary);border:1px solid var(--border);border-radius:8px;font-size:13px;"></div>
+        </div>
 
-          <!-- One-Click Legacy Database (.db) Import -->
-          <div style="margin-top:14px;padding:14px;background:var(--bg-secondary);border:1px solid var(--border);border-radius:8px;">
-            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;flex-wrap:wrap;gap:8px;">
-              <div>
-                <div style="font-size:13px;font-weight:700;color:var(--text);">📥 Import Legacy Local Database (.db)</div>
-                <div style="font-size:11px;color:var(--text-secondary);">Creates a safety backup, migrates to schema v8, verifies record counts, and transfers safely to your USB drive.</div>
-              </div>
-              <button class="btn btn-xs btn-outline" id="btn-detect-legacy">Scan Old Data</button>
+        <!-- Dedicated Clean Card: Import Old Local Database (.db) -->
+        <div class="card" style="margin-bottom:24px;border:1px solid var(--border);background:var(--bg-card);padding:20px;">
+          <div style="display:flex;justify-content:space-between;align-items:flex-start;margin-bottom:16px;flex-wrap:wrap;gap:10px;">
+            <div>
+              <h3 style="font-size:16px;font-weight:700;margin:0 0 4px;">📥 Import Old Data (.db)</h3>
+              <p style="font-size:12px;color:var(--text-secondary);margin:0;">
+                Safely migrate your previous Jwellers Edith database to schema v8 with automatic safety backups before writing.
+              </p>
             </div>
-            <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:8px;">
-              <input type="text" id="legacy-db-path" class="form-control" placeholder="Select old .db file..." style="flex:1;min-width:220px;font-size:12px;padding:6px 10px;">
-              <button class="btn btn-sm btn-outline" id="btn-browse-legacy">Browse .db</button>
-              <select id="select-legacy-target-drive" style="min-width:170px;background:var(--bg-card);color:var(--text);border:1px solid var(--border);border-radius:6px;padding:6px 10px;font-size:12px;">
-                <option value="">Target USB Drive...</option>
-              </select>
-            </div>
-            <div style="display:flex;gap:12px;align-items:center;flex-wrap:wrap;">
-              <input type="password" id="legacy-encrypt-pw" class="form-control" placeholder="Encrypt with password (optional, 6+ chars)" style="min-width:220px;font-size:12px;padding:6px 10px;">
-              <label style="font-size:12px;display:flex;align-items:center;gap:6px;cursor:pointer;">
-                <input type="checkbox" id="legacy-remove-original">
-                Remove old PC copy after verification
-              </label>
-              <button class="btn btn-sm btn-primary" id="btn-import-legacy" style="font-weight:700;">Import & Verify</button>
-            </div>
-            <div id="legacy-import-status" style="display:none;margin-top:8px;font-size:12px;"></div>
+            <button class="btn btn-sm btn-outline" id="btn-detect-legacy" style="font-weight:600;">🔍 Auto-Scan PC</button>
           </div>
+
+          <div style="display:grid;grid-template-columns:1fr;gap:14px;">
+            <div>
+              <label for="legacy-db-path" style="display:block;font-size:11px;font-weight:700;color:var(--text-secondary);text-transform:uppercase;margin-bottom:6px;">1. Old Database File</label>
+              <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+                <input type="text" id="legacy-db-path" class="form-control" placeholder="Choose your old jwellers_edith.db file..." style="flex:1;min-width:240px;font-size:13px;padding:8px 12px;">
+                <button class="btn btn-sm btn-outline" id="btn-browse-legacy" style="padding:8px 14px;">Browse .db</button>
+              </div>
+            </div>
+
+            <div style="display:grid;grid-template-columns:repeat(auto-fit, minmax(220px, 1fr));gap:12px;">
+              <div>
+                <label for="select-legacy-target-drive" style="display:block;font-size:11px;font-weight:700;color:var(--text-secondary);text-transform:uppercase;margin-bottom:6px;">2. Target USB Drive</label>
+                <select id="select-legacy-target-drive" class="form-control" style="width:100%;font-size:13px;padding:8px 10px;">
+                  <option value="">Target USB Drive...</option>
+                </select>
+                <div id="legacy-target-hint" style="display:none;font-size:11px;color:#d68910;margin-top:5px;">
+                  This drive already has a vault. Enable "Replace existing data" below to back it up and import your old file.
+                </div>
+              </div>
+              <div>
+                <label for="legacy-encrypt-pw" style="display:block;font-size:11px;font-weight:700;color:var(--text-secondary);text-transform:uppercase;margin-bottom:6px;">3. Password Protection (Optional)</label>
+                <input type="password" id="legacy-encrypt-pw" class="form-control" placeholder="Set AES-256 password (6+ chars)" style="width:100%;font-size:13px;padding:8px 12px;" autocomplete="new-password">
+              </div>
+            </div>
+
+            <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px;padding-top:10px;border-top:1px solid var(--border);">
+              <div style="display:flex;flex-direction:column;gap:8px;">
+                <label style="font-size:12.5px;display:flex;align-items:center;gap:8px;cursor:pointer;margin:0;">
+                  <input type="checkbox" id="legacy-overwrite-existing">
+                  <span>Replace existing data on target drive <span style="color:var(--text-secondary);">(backs up existing drive first)</span></span>
+                </label>
+                <label style="font-size:12.5px;display:flex;align-items:center;gap:8px;cursor:pointer;margin:0;">
+                  <input type="checkbox" id="legacy-remove-original">
+                  <span>Remove old PC copy after verification <span style="color:var(--text-secondary);">(recommended: keep unchecked first)</span></span>
+                </label>
+              </div>
+              <button class="btn btn-primary" id="btn-import-legacy" style="font-weight:700;padding:10px 22px;">Import & Verify</button>
+            </div>
+          </div>
+
+          <div id="legacy-import-status" style="display:none;margin-top:14px;padding:10px 14px;border-radius:8px;background:var(--bg-secondary);border:1px solid var(--border);font-size:12.5px;"></div>
         </div>
 
         <div class="page-header">
@@ -153,6 +181,18 @@ const BACKUP_SCREEN = {
     document.getElementById('btn-import-legacy')?.addEventListener('click', async () => {
       await this._handleImportLegacy();
     });
+    document.getElementById('select-legacy-target-drive')?.addEventListener('change', () => {
+      this._updateLegacyTargetHint();
+    });
+  },
+
+  _updateLegacyTargetHint() {
+    const sel = document.getElementById('select-legacy-target-drive');
+    const hint = document.getElementById('legacy-target-hint');
+    if (!sel || !hint) return;
+    const opt = sel.options[sel.selectedIndex];
+    const hasVault = !!(opt && opt.dataset && opt.dataset.hasVault === '1');
+    hint.style.display = hasVault ? 'block' : 'none';
   },
 
   async _loadStorageInfo() {
@@ -250,10 +290,15 @@ const BACKUP_SCREEN = {
       if (legacySelect) {
         if (drives.length > 0) {
           legacySelect.innerHTML = '<option value="">-- Target USB Drive --</option>' +
-            drives.map(d => `<option value="${this._escape(d.driveLetter)}">${this._escape(d.driveLetter)} (${this._escape(d.label || 'Removable Drive')}${d.hasVault ? ' - Has vault' : ''})</option>`).join('');
+            drives.map(d => {
+              const selected = state?.driveLetter && d.driveLetter === state.driveLetter ? ' selected' : '';
+              const tag = d.hasVault ? ' • Has existing data' : ' • Empty';
+              return `<option value="${this._escape(d.driveLetter)}" data-has-vault="${d.hasVault ? '1' : '0'}"${selected}>${this._escape(d.driveLetter)} (${this._escape(d.label || 'Removable Drive')}${tag})</option>`;
+            }).join('');
         } else {
           legacySelect.innerHTML = '<option value="">No USB drive detected</option>';
         }
+        this._updateLegacyTargetHint();
       }
 
       if (select) {
@@ -519,8 +564,12 @@ const BACKUP_SCREEN = {
 
   async _handleImportLegacy() {
     const sourceDbPath = (document.getElementById('legacy-db-path')?.value || '').trim();
-    const targetDrive = document.getElementById('select-legacy-target-drive')?.value || '';
+    const sel = document.getElementById('select-legacy-target-drive');
+    const targetDrive = sel?.value || '';
+    const selectedOpt = sel && sel.selectedIndex >= 0 ? sel.options[sel.selectedIndex] : null;
+    const targetHasVault = !!(selectedOpt && selectedOpt.dataset && selectedOpt.dataset.hasVault === '1');
     const encryptionPassword = document.getElementById('legacy-encrypt-pw')?.value || null;
+    const allowOverwriteExisting = !!document.getElementById('legacy-overwrite-existing')?.checked;
     const removeOriginal = !!document.getElementById('legacy-remove-original')?.checked;
     const statusEl = document.getElementById('legacy-import-status');
     const btn = document.getElementById('btn-import-legacy');
@@ -531,29 +580,52 @@ const BACKUP_SCREEN = {
       Toast.error('Encryption password must be at least 6 characters.');
       return;
     }
+    if (targetHasVault && !allowOverwriteExisting) {
+      if (statusEl) {
+        statusEl.style.display = 'block';
+        statusEl.innerHTML = '<span style="color:#d68910;font-weight:600;">Target drive already has existing data. Check "Replace existing data on target drive" above (a full safety backup is created automatically first), or choose an empty USB drive.</span>';
+      }
+      Toast.warning('Enable "Replace existing data on target drive" to import onto this drive.');
+      return;
+    }
 
-    const msg = removeOriginal
-      ? `Import "${sourceDbPath}" to ${targetDrive}?\n\nA safety backup will be created first, data will be migrated to v8 and verified, and THEN the old PC copy will be removed.`
-      : `Import "${sourceDbPath}" to ${targetDrive}?\n\nA safety backup will be created first, data will be migrated to v8 and verified, and the old PC copy will be KEPT safely.`;
-    if (!confirm(msg)) return;
+    const lines = [
+      `Import "${sourceDbPath}" onto drive ${targetDrive}?`,
+      '',
+      '• A verified safety backup of the old file will be created first.',
+      targetHasVault ? '• The existing data on this drive will ALSO be backed up before replacing.' : '• Drive will be initialized with your imported data.',
+      removeOriginal ? '• After 100% verification, the old PC copy will be REMOVED.' : '• The old PC copy will be KEPT safely.'
+    ];
+    if (!confirm(lines.join('\n'))) return;
 
     if (btn) { btn.disabled = true; btn.textContent = 'Importing & Verifying...'; }
-    if (statusEl) { statusEl.style.display = 'block'; statusEl.textContent = 'Creating safety backup, migrating to schema v8, and verifying integrity...'; }
+    if (statusEl) { statusEl.style.display = 'block'; statusEl.textContent = 'Creating safety backups, migrating to schema v8, and verifying integrity...'; }
 
     try {
       const res = await API.invoke('vault:importLegacy', {
         sourceDbPath,
         targetDrive,
         encryptionPassword,
-        removeOriginal
+        removeOriginal,
+        allowOverwriteExisting
       });
       if (res && res.success) {
         const r = res.result;
         Toast.success(`Imported & verified onto ${r.targetDrive}!`);
         if (statusEl) {
-          statusEl.innerHTML = `<div style="color:#27ae60;font-weight:600;">✅ Import verified (Schema v${r.preSchemaVersion} → v${r.postSchemaVersion}, Customers: ${r.recordCounts.customers}, Bills: ${r.recordCounts.bills}, Girvi: ${r.recordCounts.girvi_loans}, Encrypted: ${r.encrypted ? 'Yes (AES-256-GCM)' : 'No'}, Old copy: ${r.originalRemoved ? 'Removed' : 'Kept'}).</div>`;
+          statusEl.innerHTML = `<div style="color:#27ae60;font-weight:600;">✅ Import verified (Schema v${r.preSchemaVersion} → v${r.postSchemaVersion}, Customers: ${r.recordCounts.customers}, Bills: ${r.recordCounts.bills}, Girvi: ${r.recordCounts.girvi_loans}, Encrypted: ${r.encrypted ? 'Yes (AES-256-GCM)' : 'No'}, Old copy: ${r.originalRemoved ? 'Removed' : 'Kept'}).</div>` +
+            (r.replacedActiveVault ? `<div style="margin-top:6px;color:var(--text-secondary);">Active drive updated. Redirecting to Sign In so you can log in with your imported account...</div>` : '');
         }
-        await this._loadStorageInfo();
+        if (r.replacedActiveVault) {
+          setTimeout(async () => {
+            try { await API.invoke('auth:logout', { token: API.getToken() }); } catch (_) {}
+            API.clearToken();
+            APP_STATE.reset();
+            APP.render();
+          }, 1500);
+        } else {
+          await this._loadStorageInfo();
+        }
       } else {
         if (statusEl) statusEl.innerHTML = `<span style="color:#e74c3c;">Import aborted (original untouched): ${this._escape(res?.error || 'Unknown error')}</span>`;
       }

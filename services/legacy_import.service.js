@@ -218,10 +218,25 @@ class LegacyImportService {
     ensureWritableDir(logsDir);
     ensureWritableDir(backupsDir);
 
-    // 3. Create verified safety backup of the original DB onto the vault backups folder
+    const existingVaultPresent = fs.existsSync(targetDbPath) || fs.existsSync(targetSigPath);
+    const activeVault = usbVaultService.activeVault;
+    const replacingActiveVault = !!(
+      activeVault &&
+      path.resolve(activeVault.driveRoot).toLowerCase() === path.resolve(targetRoot).toLowerCase()
+    );
+
+    // Pause USB watcher during staging & atomic replace so no false pull-to-lock fires
+    usbVaultService._busyOps = (usbVaultService._busyOps || 0) + 1;
+
+    // 3. Create verified safety backup of the original source DB (+ existing target vault if overwriting)
     const safetyBackup = BackupManager.createFileSafetyBackup(sourceDbPath, backupsDir, 'pre_import_original');
     if (!safetyBackup) {
+      usbVaultService._busyOps = Math.max(0, usbVaultService._busyOps - 1);
       throw new Error('Failed to create verified pre-import safety backup of source database.');
+    }
+    let existingVaultBackup = null;
+    if (existingVaultPresent && fs.existsSync(targetDbPath)) {
+      existingVaultBackup = BackupManager.createFileSafetyBackup(targetDbPath, backupsDir, 'pre_import_existing_vault');
     }
 
     // 4. Stage migration on an isolated temp copy (never mutates original!)
@@ -229,9 +244,22 @@ class LegacyImportService {
     const stagedDbPath = path.join(stagingDir, 'staged_import.db');
     fs.copyFileSync(sourceDbPath, stagedDbPath);
 
-    // Preserve any currently mounted connection path so we can restore cleanly on error
+    // Preserve currently mounted connection path & encryption key context before staging
     const prevPath = connection.getPath();
     const wasDecoy = connection.isDecoy();
+    let savedKeyCtx = null;
+    try {
+      const liveDb = connection.getDb();
+      if (liveDb && liveDb._encryptionKeyCtx) {
+        savedKeyCtx = {
+          key: Buffer.from(liveDb._encryptionKeyCtx.key),
+          salt: Buffer.from(liveDb._encryptionKeyCtx.salt)
+        };
+      }
+    } catch (_) {}
+
+    let importCommitted = false;
+    let committedSig = null;
 
     try {
       // Open staged DB and run full schema init + migrations to v8
@@ -321,6 +349,8 @@ class LegacyImportService {
         verifyDb.close();
       }
       const readbackInfo = { counts: readbackCounts };
+      importCommitted = true;
+      committedSig = sigPayload;
 
       // 9. Remove original PC copy ONLY after 100% independent verification succeeded!
       let originalRemoved = false;
@@ -345,7 +375,7 @@ class LegacyImportService {
         }
       }
 
-      logger.info(`[LegacyImport] Imported ${sourceDbPath} -> ${targetDbPath} (schema v${preInfo.schemaVersion} -> v${postSchemaVersion}, encrypted: ${!!encryptionPassword}, removedOriginal: ${originalRemoved})`);
+      logger.info(`[LegacyImport] Imported ${sourceDbPath} -> ${targetDbPath} (schema v${preInfo.schemaVersion} -> v${postSchemaVersion}, encrypted: ${!!encryptionPassword}, removedOriginal: ${originalRemoved}, replacedActive: ${replacingActiveVault})`);
 
       return {
         success: true,
@@ -353,25 +383,54 @@ class LegacyImportService {
         targetDrive: targetRoot,
         targetDbPath,
         encrypted: !!encryptionPassword,
+        replacedExisting: existingVaultPresent,
+        replacedActiveVault: replacingActiveVault,
         preSchemaVersion: preInfo.schemaVersion,
         postSchemaVersion,
         recordCounts: readbackInfo.counts,
         sha256: writeRes.sha256,
         safetyBackupPath: safetyBackup.path,
+        existingVaultBackupPath: existingVaultBackup ? existingVaultBackup.path : null,
         originalRemoved
       };
     } finally {
       try { connection.close(); } catch (_) {}
       try { fs.rmSync(stagingDir, { recursive: true, force: true }); } catch (_) {}
-      // Restore previous connection state if we were running
+      // Restore or remount connection cleanly
       try {
-        if (wasDecoy || !prevPath || prevPath === ':memory:') {
+        if (importCommitted && replacingActiveVault && committedSig) {
+          const driveLetter = path.parse(targetRoot).root.replace(/[\\\/]+$/, '');
+          const candidate = {
+            driveRoot: targetRoot,
+            driveLetter,
+            vaultDir,
+            sigPath: targetSigPath,
+            dbPath: targetDbPath,
+            sigData: committedSig
+          };
+          usbVaultService.status = 'LOCKED';
+          usbVaultService.activeVault = null;
+          usbVaultService.pendingVault = null;
+          await usbVaultService.mountVault(candidate, encryptionPassword ? { encryptionPassword } : {});
+          if (savedKeyCtx) {
+            savedKeyCtx.key.fill(0);
+            savedKeyCtx.salt.fill(0);
+            savedKeyCtx = null;
+          }
+        } else if (wasDecoy || !prevPath || prevPath === ':memory:') {
           await connection.openDecoy();
           await initialize();
-        } else if (fs.existsSync(prevPath) && !isEncryptedFile(prevPath)) {
-          await connection.open(prevPath);
+        } else if (fs.existsSync(prevPath)) {
+          await connection.open(prevPath, savedKeyCtx ? { encryptionKeyCtx: savedKeyCtx } : {});
+          savedKeyCtx = null; // ownership transferred to live connection
         }
       } catch (_) {}
+      if (savedKeyCtx) {
+        savedKeyCtx.key.fill(0);
+        savedKeyCtx.salt.fill(0);
+      }
+      usbVaultService._consecutiveMisses = 0;
+      usbVaultService._busyOps = Math.max(0, usbVaultService._busyOps - 1);
     }
   }
 }

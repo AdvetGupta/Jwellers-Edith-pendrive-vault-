@@ -1,6 +1,6 @@
 {
   "name": "jwellers-edith-vault",
-  "version": "2.0.0",
+  "version": "2.0.1",
   "description": "Jwellers Edith - Zero-Trace Offline Hardware Vault Architecture",
   "main": "backend/main.js",
   "author": "AD's Creation",
