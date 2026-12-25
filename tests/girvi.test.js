@@ -233,6 +233,104 @@ GIR-202,Anita Sharma,Jagdish,Brahmin,Phaltan,9833445566,Silver Utensils,0,350 gm
   const parsedCompoundCsv = parseCSVContent(compoundCsv);
   assert.strictEqual(parsedCompoundCsv.parsedRows[0].interest_type, 'compound', 'Should parse Hindi चक्रवर्ती ब्याज to compound');
 
+  // 11. Regression: Editing loan_date updates last_interest_date & disbursement date (no interest payments yet)
+  console.log('11. Testing Edit Loan Date syncs Interest Base Date & Disbursement Transaction...');
+  const dateEditLoan = girviService.createLoan({
+    customer_name: 'Date Fix User',
+    phone1: '9800001111',
+    address: 'Jaipur',
+    loan_date: '2026-06-01',
+    item_name: 'Gold Chain',
+    metal_type: 'gold',
+    gold_weight: 10,
+    principal_amount: 50000,
+    monthly_interest_percent: 2.0
+  });
+  const fixedLoan = girviService.updateLoan(dateEditLoan.id, { loan_date: '2026-01-01' });
+  assert.strictEqual(fixedLoan.loan_date, '2026-01-01', 'loan_date updated');
+  assert.strictEqual(fixedLoan.last_interest_date, '2026-01-01', 'last_interest_date synced to edited loan_date');
+  assert.strictEqual(fixedLoan.dues.lastInterestDate, '2026-01-01', 'dues.lastInterestDate updated');
+  const disbTxn = fixedLoan.dues.transactions.find(t => t.transaction_type === 'loan_disbursement');
+  assert.ok(disbTxn, 'disbursement transaction returned');
+  assert.strictEqual(disbTxn.transaction_date, '2026-01-01', 'loan_disbursement transaction_date updated');
+  const fixedDues = girviService.calculateDues(fixedLoan, '2026-03-02'); // 60 days = 2 months
+  assert.strictEqual(fixedDues.billableMonths, 2, 'dues calculated from corrected loan_date');
+
+  // If an interest payment already exists, editing loan_date must preserve last_interest_date at the payment date
+  girviService.recordPayment({
+    girvi_loan_id: fixedLoan.id,
+    amount: 2000,
+    transaction_type: 'interest_payment',
+    transaction_date: '2026-03-02'
+  });
+  const afterPayEdit = girviService.updateLoan(fixedLoan.id, { loan_date: '2025-12-15' });
+  assert.strictEqual(afterPayEdit.loan_date, '2025-12-15', 'loan_date updated after payment');
+  assert.strictEqual(afterPayEdit.last_interest_date, '2026-03-02', 'last_interest_date preserved after interest payment');
+
+  // 12. Regression: Soft-delete + Permanent-delete must NEVER lock out new auto-generated Girvi entries
+  console.log('12. Testing Soft-Delete & Permanent-Delete do not lock out new Girvi entries...');
+  const toSoftDel = girviService.createLoan({
+    customer_name: 'Soft Delete User',
+    phone1: '9800002222',
+    address: 'Pune',
+    loan_date: '2026-04-01',
+    item_name: 'Silver Anklet',
+    metal_type: 'silver',
+    silver_weight: 50,
+    principal_amount: 10000,
+    monthly_interest_percent: 2.0
+  });
+  const softDelNum = toSoftDel.loan_number;
+  girviService.softDeleteLoan(toSoftDel.id);
+
+  // Manual re-use of soft-deleted number gives a clear friendly error (not raw UNIQUE constraint error)
+  let softDupMsg = '';
+  try {
+    girviService.createLoan({
+      loan_number: softDelNum,
+      customer_name: 'Retry User',
+      phone1: '9800002222',
+      address: 'Pune',
+      loan_date: '2026-04-02',
+      item_name: 'Silver Anklet',
+      metal_type: 'silver',
+      principal_amount: 10000,
+      monthly_interest_percent: 2.0
+    });
+  } catch (e) {
+    softDupMsg = e.message;
+  }
+  assert.ok(softDupMsg.includes('previously deleted'), `Expected friendly deleted-number message, got: ${softDupMsg}`);
+
+  // Auto-generate after soft-delete MUST skip softDelNum and succeed
+  const afterSoftAuto = girviService.createLoan({
+    customer_name: 'After Soft Delete',
+    phone1: '9800003333',
+    address: 'Mumbai',
+    loan_date: '2026-04-02',
+    item_name: 'Gold Stud',
+    metal_type: 'gold',
+    principal_amount: 15000,
+    monthly_interest_percent: 2.0
+  });
+  assert.notStrictEqual(afterSoftAuto.loan_number, softDelNum, 'Auto-number must skip soft-deleted ticket');
+
+  // Permanent-delete the latest loan (creates sync_tombstones entry) -> next auto-generated entry MUST STILL succeed!
+  const permDelNum = afterSoftAuto.loan_number;
+  girviService.permanentDeleteLoan(afterSoftAuto.id);
+  const afterPermAuto = girviService.createLoan({
+    customer_name: 'Brand New After Perm Delete',
+    phone1: '9800004444',
+    address: 'Delhi',
+    loan_date: '2026-04-03',
+    item_name: 'Gold Coin',
+    metal_type: 'gold',
+    principal_amount: 20000,
+    monthly_interest_percent: 2.0
+  });
+  assert.notStrictEqual(afterPermAuto.loan_number, permDelNum, 'Auto-number must skip permanently deleted tombstone');
+  assert.ok(afterPermAuto.id > 0, 'New entry saved cleanly after permanent delete');
+
   close();
   if (fs.existsSync(testDbPath)) fs.unlinkSync(testDbPath);
 

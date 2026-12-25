@@ -10,22 +10,28 @@ class GirviRepository extends BaseRepository {
 
   generateNextLoanNumber() {
     const db = this.getDb();
-    const row = db.prepare(`
-      SELECT loan_number FROM girvi_loans 
-      WHERE loan_number LIKE 'GIR-%' 
-      ORDER BY id DESC LIMIT 1
-    `).get();
+    let maxNum = 0;
 
-    if (!row || !row.loan_number) {
-      return 'GIR-0001';
-    }
+    const consider = (val) => {
+      if (!val || typeof val !== 'string') return;
+      const match = val.trim().match(/^GIR-(\d+)(?:-\d+)?$/i);
+      if (match) {
+        const n = parseInt(match[1], 10);
+        if (!isNaN(n) && n > maxNum) maxNum = n;
+      }
+    };
 
-    const match = row.loan_number.match(/GIR-(\d+)/);
-    if (match) {
-      const num = parseInt(match[1], 10) + 1;
-      return `GIR-${String(num).padStart(4, '0')}`;
-    }
-    return `GIR-${Date.now().toString().slice(-6)}`;
+    // Scan ALL rows including soft-deleted ones (UNIQUE index covers all rows)
+    const rows = db.prepare("SELECT loan_number FROM girvi_loans WHERE loan_number LIKE 'GIR-%'").all();
+    for (const r of rows) consider(r.loan_number);
+
+    // Also skip numbers permanently deleted & recorded in sync_tombstones
+    try {
+      const tombstones = db.prepare("SELECT entity_key FROM sync_tombstones WHERE entity_name = 'girvi_loans' AND entity_key LIKE 'GIR-%'").all();
+      for (const t of tombstones) consider(t.entity_key);
+    } catch (_) {}
+
+    return `GIR-${String(maxNum + 1).padStart(4, '0')}`;
   }
 
   search(query = {}) {
@@ -82,6 +88,11 @@ class GirviRepository extends BaseRepository {
   findByLoanNumber(loanNumber) {
     const db = this.getDb();
     return db.prepare("SELECT * FROM girvi_loans WHERE loan_number = ? AND is_deleted = 0").get(loanNumber);
+  }
+
+  findByLoanNumberAny(loanNumber) {
+    const db = this.getDb();
+    return db.prepare("SELECT * FROM girvi_loans WHERE loan_number = ?").get(loanNumber);
   }
 
   getSummary() {
@@ -147,7 +158,8 @@ class GirviRepository extends BaseRepository {
       txn.user_id || null
     );
 
-    return this.findByIdTable('girvi_transactions', info.lastInsertRowid);
+    const newId = db.lastInsertRowid || (info && info.lastInsertRowid);
+    return this.findByIdTable('girvi_transactions', newId);
   }
 
   create(data) {

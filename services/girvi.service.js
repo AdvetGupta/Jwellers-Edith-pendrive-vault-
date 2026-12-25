@@ -176,31 +176,49 @@ class GirviService {
       } catch (_) {}
     }
 
-    let loanNumber = (data.loan_number && data.loan_number.trim().length > 0)
+    const manualLoanNumber = !!(data.loan_number && data.loan_number.trim().length > 0);
+    let loanNumber = manualLoanNumber
       ? data.loan_number.trim()
       : girviRepository.generateNextLoanNumber();
 
     // Check if this loan was permanently deleted by owner
     const db = require('../database/connection').getDb();
-    try {
-      const tombstone = db.prepare("SELECT id FROM sync_tombstones WHERE entity_name = 'girvi_loans' AND entity_key = ?").get(loanNumber);
-      if (tombstone) {
+    const hasTombstone = (num) => {
+      try {
+        return !!db.prepare("SELECT id FROM sync_tombstones WHERE entity_name = 'girvi_loans' AND entity_key = ?").get(num);
+      } catch (_) {
+        return false;
+      }
+    };
+
+    if (!manualLoanNumber) {
+      // Belt-and-suspenders: never pick a tombstoned or soft-deleted auto-generated number
+      let guard = 0;
+      while ((hasTombstone(loanNumber) || girviRepository.findByLoanNumberAny(loanNumber)) && guard < 100) {
+        const m = loanNumber.match(/^GIR-(\d+)$/i);
+        const nextNum = m ? parseInt(m[1], 10) + 1 : Date.now();
+        loanNumber = `GIR-${String(nextNum).padStart(4, '0')}`;
+        guard++;
+      }
+    } else if (hasTombstone(loanNumber)) {
+      if (data.data_source === 'imported') {
         throw new Error(`Loan '${loanNumber}' was permanently deleted by owner and will not be re-imported`);
       }
-    } catch (e) {
-      if (e.message.includes('permanently deleted')) throw e;
+      throw new Error(`Girvi Loan Number '${loanNumber}' was previously deleted. Leave Ticket Number blank to auto-generate the next number, or enter a different number.`);
     }
 
-    let existing = girviRepository.findByLoanNumber(loanNumber);
+    let existing = girviRepository.findByLoanNumberAny(loanNumber);
     if (existing) {
       if (data.data_source === 'imported') {
         // Prevent duplicate creation on re-importing the same CSV/backup
-        const isSameLoan = (existing.customer_name === data.customer_name.trim() || existing.phone1 === cleanPhone) &&
-                           Math.abs(existing.principal_amount - parseFloat(data.principal_amount)) < 1;
-        if (isSameLoan || existing.loan_number === loanNumber) {
-          // Update the existing loan with any new fields (e.g. locker_number, interest_type) rather than creating a duplicate
+        const isSameLoan = existing.is_deleted === 0 && (
+          (existing.customer_name === custName || existing.phone1 === cleanPhone) &&
+          Math.abs(existing.principal_amount - parseFloat(data.principal_amount)) < 1
+        );
+        if (existing.is_deleted === 0 && (isSameLoan || existing.loan_number === loanNumber)) {
+          // Update the existing active loan with any new fields rather than creating a duplicate
           return this.updateLoan(existing.id, {
-            customer_name: data.customer_name,
+            customer_name: custName,
             father_husband_name: data.father_husband_name || existing.father_husband_name,
             caste: data.caste || existing.caste,
             phone1: cleanPhone,
@@ -218,29 +236,31 @@ class GirviService {
         }
 
         let counter = 1;
-        while (girviRepository.findByLoanNumber(`${loanNumber}-${counter}`)) {
+        while (girviRepository.findByLoanNumberAny(`${loanNumber}-${counter}`) || hasTombstone(`${loanNumber}-${counter}`)) {
           counter++;
         }
         loanNumber = `${loanNumber}-${counter}`;
+      } else if (existing.is_deleted === 1) {
+        throw new Error(`Girvi Loan Number '${loanNumber}' was previously deleted. Leave Ticket Number blank to auto-generate the next number, or enter a different number.`);
       } else {
         throw new Error(`Girvi Loan Number '${loanNumber}' already exists`);
       }
     }
 
-
     const uuidStr = require('crypto').randomUUID ? require('crypto').randomUUID() : `girvi-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`;
+    const loanDateVal = data.loan_date || new Date().toISOString().split('T')[0];
     const loanData = {
       uuid: uuidStr,
       loan_number: loanNumber,
       customer_id: customer ? customer.id : null,
-      customer_name: data.customer_name.trim(),
+      customer_name: custName,
       father_husband_name: data.father_husband_name ? data.father_husband_name.trim() : null,
       caste: data.caste ? data.caste.trim() : null,
       phone1: cleanPhone,
-      address: data.address.trim(),
-      loan_date: data.loan_date || new Date().toISOString().split('T')[0],
-      last_interest_date: data.last_interest_date || data.loan_date || new Date().toISOString().split('T')[0],
-      item_name: data.item_name.trim(),
+      address: custAddress,
+      loan_date: loanDateVal,
+      last_interest_date: data.last_interest_date || loanDateVal,
+      item_name: itemName,
       metal_type: data.metal_type || 'gold',
       gold_weight: parseFloat(data.gold_weight) || 0.000,
       silver_weight: parseFloat(data.silver_weight) || 0.000,
@@ -284,13 +304,16 @@ class GirviService {
 
     const cleanPhone = data.phone1 ? String(data.phone1).replace(/\D/g, '') : existing.phone1;
 
+    const newLoanDate = data.loan_date || existing.loan_date;
+    const loanDateChanged = newLoanDate !== existing.loan_date;
+
     const updatedData = {
       customer_name: data.customer_name ? data.customer_name.trim() : existing.customer_name,
       father_husband_name: data.father_husband_name !== undefined ? (data.father_husband_name ? data.father_husband_name.trim() : null) : existing.father_husband_name,
       caste: data.caste !== undefined ? (data.caste ? data.caste.trim() : null) : existing.caste,
       phone1: cleanPhone,
       address: data.address ? data.address.trim() : existing.address,
-      loan_date: data.loan_date || existing.loan_date,
+      loan_date: newLoanDate,
       item_name: data.item_name ? data.item_name.trim() : existing.item_name,
       metal_type: data.metal_type || existing.metal_type,
       gold_weight: data.gold_weight !== undefined ? (parseFloat(data.gold_weight) || 0.000) : existing.gold_weight,
@@ -304,6 +327,24 @@ class GirviService {
       photo_path: data.photo_path !== undefined ? data.photo_path : existing.photo_path,
       updated_at: new Date().toISOString()
     };
+
+    // Keep interest base date & initial disbursement transaction in sync when loan_date is edited
+    if (loanDateChanged) {
+      const txns = girviRepository.getTransactions(id);
+      const hasInterestPayments = txns.some(t =>
+        t.transaction_type !== 'loan_disbursement' &&
+        ((t.interest_component || 0) > 0 || t.transaction_type === 'interest_payment')
+      );
+      if (!hasInterestPayments || !existing.last_interest_date || existing.last_interest_date === existing.loan_date) {
+        updatedData.last_interest_date = newLoanDate;
+      }
+      try {
+        const db = require('../database/connection').getDb();
+        db.prepare(
+          "UPDATE girvi_transactions SET transaction_date = ? WHERE girvi_loan_id = ? AND transaction_type = 'loan_disbursement'"
+        ).run(newLoanDate, id);
+      } catch (_) {}
+    }
 
     girviRepository.update(id, updatedData);
 
