@@ -633,11 +633,23 @@ const KHATA_SCREEN = {
               ` : ''}
               <div class="bill-summary-row"><span>Round Off</span><span>${(bill.round_off || 0) >= 0 ? '+' : ''}${(bill.round_off || 0).toFixed(2)}</span></div>
               <div class="bill-summary-row bill-summary-total"><span>Grand Total</span><span>₹${(bill.grand_total || 0).toFixed(2)}</span></div>
+              ${(() => {
+                const r2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
+                const gt = r2(bill.grand_total || 0);
+                const paid = r2(bill.paid_amount || 0);
+                const bal = r2(gt - paid);
+                const oldD = r2(bill.khata_before || 0);
+                const total = r2(bal + oldD);
+                return `
+                  <div class="bill-summary-row" style="color:#27ae60;"><span>Amount Paid</span><span>− ₹${paid.toFixed(2)}</span></div>
+                  <div class="bill-summary-row" style="border-top:1px solid var(--border);padding-top:6px;margin-top:4px;font-weight:600;"><span>Current Bill Balance</span><span>₹${bal.toFixed(2)}</span></div>
+                  <div class="bill-summary-row" style="${oldD > 0 ? 'color:#e74c3c;' : (oldD < 0 ? 'color:#27ae60;' : '')}"><span>${oldD < 0 ? 'Old Credit' : 'Old Dues'}</span><span>${oldD > 0 ? '+ ₹' + oldD.toFixed(2) : (oldD < 0 ? '− ₹' + Math.abs(oldD).toFixed(2) : '₹0.00')}</span></div>
+                  <div class="bill-summary-row bill-summary-total"><span>${total < 0 ? 'Net Credit Balance' : 'Total Balance Due'}</span><span>${total < 0 ? '₹' + Math.abs(total).toFixed(2) + ' Cr' : '₹' + total.toFixed(2)}</span></div>
+                `;
+              })()}
             </div>
-            <div style="margin-top:12px;font-size:13px">
-              <span>Payment: <strong>${this._escape(bill.payment_status)}</strong></span>
-              ${bill.paid_amount > 0 ? ` | Paid: ₹${(bill.paid_amount || 0).toFixed(2)}` : ''}
-              ${bill.balance_amount > 0 ? ` | Due: ₹${(bill.balance_amount || 0).toFixed(2)}` : ''}
+            <div style="margin-top:10px;font-size:12px;color:var(--text-muted);text-align:right">
+              Payment Status: <strong>${this._escape(String(bill.payment_status || '').toUpperCase())}</strong>
             </div>
             ${bill.notes ? `<div style="margin-top:8px;font-size:13px;color:var(--text-muted)">Notes: ${this._escape(bill.notes)}</div>` : ''}
           </div>
@@ -757,7 +769,6 @@ const KHATA_SCREEN = {
         <table>
           <thead><tr>
             <th>#</th><th>Description</th>
-            ${bill.bill_type === 'gst' ? '<th>HSN</th>' : ''}
             <th>Metal/Purity</th><th>Wt</th><th>Rate</th><th>Qty</th><th>Mkg</th>
             ${bill.bill_type === 'gst' ? '<th>Wstg</th>' : ''}
             <th class="amt">Total</th>
@@ -766,7 +777,6 @@ const KHATA_SCREEN = {
             ${items.map((row, i) => `<tr>
               <td>${i + 1}</td>
               <td>${this._escape(row.description || 'Item')}</td>
-              ${bill.bill_type === 'gst' ? `<td>${this._escape(row.hsn_code || '-')}</td>` : ''}
               <td>${this._escape(row.metal)} ${this._escape(row.purity)}</td>
               <td>${this._escape(String(row.gross_weight || '-'))}</td>
               <td class="amt">₹${Number(row.rate).toFixed(2)}</td>
@@ -789,11 +799,26 @@ const KHATA_SCREEN = {
           ` : ''}
           <div class="totals-row"><span>Round Off</span><span>${(bill.round_off || 0) >= 0 ? '+' : ''}${(bill.round_off || 0).toFixed(2)}</span></div>
           <div class="totals-row totals-total"><span>Grand Total</span><span>₹${(bill.grand_total || 0).toFixed(2)}</span></div>
+          ${(() => {
+            const r2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
+            const gt = r2(bill.grand_total || 0);
+            const paid = r2(bill.paid_amount || 0);
+            const bal = r2(gt - paid);
+            const oldD = r2(bill.khata_before || 0);
+            const total = r2(bal + oldD);
+            return `
+              <div class="totals-row" style="color:#27ae60;"><span>Amount Paid</span><span>− ₹${paid.toFixed(2)}</span></div>
+              <div class="totals-row" style="border-top:1px solid #bbb;padding-top:6px;margin-top:4px;font-weight:600;"><span>Current Bill Balance</span><span>₹${bal.toFixed(2)}</span></div>
+              <div class="totals-row" style="${oldD > 0 ? 'color:#c0392b;' : (oldD < 0 ? 'color:#27ae60;' : '')}"><span>${oldD < 0 ? 'Old Credit' : 'Old Dues'}</span><span>${oldD > 0 ? '+ ₹' + oldD.toFixed(2) : (oldD < 0 ? '− ₹' + Math.abs(oldD).toFixed(2) : '₹0.00')}</span></div>
+              <div class="totals-row" style="font-weight:bold;font-size:16px;border-top:2px solid #333;border-bottom:2px solid #333;padding:8px 0;margin-top:6px;">
+                <span>${total < 0 ? 'Net Credit Balance' : 'Total Balance Due'}</span>
+                <span>${total < 0 ? '₹' + Math.abs(total).toFixed(2) + ' Cr' : '₹' + total.toFixed(2)}</span>
+              </div>
+            `;
+          })()}
         </div>
-        <div class="payment-info">
-          <p>Payment: <strong>${this._escape(bill.payment_status)}</strong>
-          ${bill.paid_amount > 0 ? ` | Paid: ₹${(bill.paid_amount || 0).toFixed(2)}` : ''}
-          ${bill.balance_amount > 0 ? ` | Due: ₹${(bill.balance_amount || 0).toFixed(2)}` : ''}</p>
+        <div class="payment-info" style="text-align:right;font-size:12px;color:#555;">
+          Payment Status: <strong>${this._escape(String(bill.payment_status || '').toUpperCase())}</strong>
         </div>
         <div class="footer">
           <p>Thank you for your business!</p>

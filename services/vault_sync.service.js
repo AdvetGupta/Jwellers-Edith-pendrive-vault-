@@ -228,12 +228,17 @@ function getRecordKeyFunctions() {
     suppliers: (r) => r.supplier_id ? `sid:${normStr(r.supplier_id)}` : `np:${normStr(r.name)}|${normStr(r.phone)}`,
     products: (r) => `${normStr(r.product_name)}|${normStr(r.metal)}|${normStr(r.purity)}`,
     bills: (r) => normStr(r.invoice_number),
+    instant_bills: (r) => normStr(r.invoice_number),
     girvi_loans: (r) => r.uuid ? `uuid:${normStr(r.uuid)}` : `ln:${normStr(r.loan_number)}`,
     girvi_transactions: (r) => r.uuid ? `uuid:${normStr(r.uuid)}` : null
   };
 }
 
 function billItemKey(row, mappedBillInvoice) {
+  return `${normStr(mappedBillInvoice)}|${normStr(row.item_type)}|${normStr(row.description)}|${normalizeVal(row.net_weight)}|${normalizeVal(row.total)}|${normalizeVal(row.sort_order)}`;
+}
+
+function instantBillItemKey(row, mappedBillInvoice) {
   return `${normStr(mappedBillInvoice)}|${normStr(row.item_type)}|${normStr(row.description)}|${normalizeVal(row.net_weight)}|${normalizeVal(row.total)}|${normalizeVal(row.sort_order)}`;
 }
 
@@ -333,6 +338,7 @@ class VaultSyncService {
         { name: 'suppliers', fkCols: new Set() },
         { name: 'products', fkCols: new Set(['category_id', 'product_type_id', 'supplier_id']) },
         { name: 'bills', fkCols: new Set(['customer_id', 'user_id']) },
+        { name: 'instant_bills', fkCols: new Set(['user_id']) },
         { name: 'girvi_loans', fkCols: new Set(['customer_id']) }
       ];
 
@@ -412,8 +418,14 @@ class VaultSyncService {
       const rCust = buildCustLookup(remoteDb);
       const lBill = buildBillLookup(localDb);
       const rBill = buildBillLookup(remoteDb);
+      const buildInstantBillLookup = (db) => new Map(queryAll(db, 'SELECT id, invoice_number FROM instant_bills').map(r => [r.id, r.invoice_number]));
+      const lInstantBill = buildInstantBillLookup(localDb);
+      const rInstantBill = buildInstantBillLookup(remoteDb);
 
       countDiffChild('bill_items', (row, db) => billItemKey(row, (db === localDb ? lBill : rBill).get(row.bill_id)));
+      if (getTableColumns(localDb, 'instant_bill_items').length > 0 && getTableColumns(remoteDb, 'instant_bill_items').length > 0) {
+        countDiffChild('instant_bill_items', (row, db) => instantBillItemKey(row, (db === localDb ? lInstantBill : rInstantBill).get(row.instant_bill_id)));
+      }
       countDiffChild('payments', (row, db) => paymentKey(row, (db === localDb ? lCust : rCust).get(row.customer_id)));
       countDiffChild('khata_transactions', (row, db) => khataKey(row, (db === localDb ? lCust : rCust).get(row.customer_id)));
       countDiffChild('girvi_transactions', (row) => (row.uuid ? `uuid:${normStr(row.uuid)}` : null));
@@ -526,6 +538,7 @@ class VaultSyncService {
 
         const custIdMap = new Map();
         const billIdMap = new Map();
+        const instantBillIdMap = new Map();
         const payIdMap = new Map();
         const girviIdMap = new Map();
 
@@ -732,6 +745,84 @@ class VaultSyncService {
             insertRow(dstDb, 'girvi_transactions', copy, gtCols);
             dstGtKeys.add(k);
             if (directionLabel === 'toLocal') stats.addedToLocal++; else stats.addedToRemote++;
+          }
+        }
+
+        // 10. Instant bills (isolated from customers/khata; matched by invoice_number)
+        const srcInstCols = getTableColumns(srcDb, 'instant_bills');
+        const dstInstCols = getTableColumns(dstDb, 'instant_bills');
+        const resolvedInstantBillSrcIds = new Set();
+        const skippedInstantBillSrcIds = new Set();
+        if (srcInstCols.length > 0 && dstInstCols.length > 0) {
+          const dstInstBills = new Map(queryAll(dstDb, 'SELECT * FROM instant_bills').map(r => [keyFns.instant_bills(r), r]));
+          const instFkCols = new Set(['user_id']);
+          for (const sRow of queryAll(srcDb, 'SELECT * FROM instant_bills')) {
+            const k = keyFns.instant_bills(sRow);
+            if (!k) continue;
+            if (!dstInstBills.has(k)) {
+              const copy = { ...sRow, user_id: dstDefaultUserId };
+              const newId = insertRow(dstDb, 'instant_bills', copy, dstInstCols);
+              instantBillIdMap.set(sRow.id, newId);
+              dstInstBills.set(k, { ...copy, id: newId });
+              if (directionLabel === 'toLocal') stats.addedToLocal++; else stats.addedToRemote++;
+            } else {
+              const dRow = dstInstBills.get(k);
+              instantBillIdMap.set(sRow.id, dRow.id);
+              const diff = compareRows(dRow, sRow, dstInstCols, instFkCols);
+              if (diff.differingFields.length > 0 || diff.deleteConflict) {
+                const action = resolveConflictAction('instant_bills', k, conflictPolicy, conflictDecisions);
+                if (action === 'keep_remote' && directionLabel === 'toLocal') {
+                  updateRowById(dstDb, 'instant_bills', dRow.id, sRow, dstInstCols, instFkCols);
+                  resolvedInstantBillSrcIds.add(sRow.id);
+                  stats.conflictsResolved++;
+                } else if (action === 'keep_local' && directionLabel === 'toRemote') {
+                  updateRowById(dstDb, 'instant_bills', dRow.id, sRow, dstInstCols, instFkCols);
+                  resolvedInstantBillSrcIds.add(sRow.id);
+                  stats.conflictsResolved++;
+                } else {
+                  skippedInstantBillSrcIds.add(sRow.id);
+                  if (action === 'skip' && directionLabel === 'toLocal') {
+                    stats.conflictsSkipped++;
+                  }
+                }
+              }
+            }
+          }
+        }
+
+        // 11. Instant bill items (remapped to target instant_bill_id; keeps items consistent with winning bill on conflict)
+        const srcInstItemCols = getTableColumns(srcDb, 'instant_bill_items');
+        const dstInstItemCols = getTableColumns(dstDb, 'instant_bill_items');
+        if (srcInstItemCols.length > 0 && dstInstItemCols.length > 0 && dstInstCols.length > 0) {
+          const srcInstInvById = new Map(queryAll(srcDb, 'SELECT id, invoice_number FROM instant_bills').map(r => [r.id, r.invoice_number]));
+          const dstInstInvById = new Map(queryAll(dstDb, 'SELECT id, invoice_number FROM instant_bills').map(r => [r.id, r.invoice_number]));
+
+          // Replace items for conflict-resolved instant bills so line items match the winning header
+          for (const srcBillId of resolvedInstantBillSrcIds) {
+            const dstBillId = instantBillIdMap.get(srcBillId);
+            if (!dstBillId) continue;
+            const delStmt = dstDb.prepare('DELETE FROM instant_bill_items WHERE instant_bill_id = ?');
+            delStmt.bind([dstBillId]);
+            delStmt.step();
+            delStmt.free();
+          }
+
+          const dstInstItemKeys = new Set(
+            queryAll(dstDb, 'SELECT * FROM instant_bill_items').map(r => instantBillItemKey(r, dstInstInvById.get(r.instant_bill_id)))
+          );
+          for (const sRow of queryAll(srcDb, 'SELECT * FROM instant_bill_items')) {
+            const mappedBillId = instantBillIdMap.get(sRow.instant_bill_id);
+            if (!mappedBillId) continue;
+            if (skippedInstantBillSrcIds.has(sRow.instant_bill_id)) continue;
+            const k = instantBillItemKey(sRow, srcInstInvById.get(sRow.instant_bill_id));
+            if (resolvedInstantBillSrcIds.has(sRow.instant_bill_id) || !dstInstItemKeys.has(k)) {
+              const copy = { ...sRow, instant_bill_id: mappedBillId, product_id: null, category_id: null };
+              insertRow(dstDb, 'instant_bill_items', copy, dstInstItemCols);
+              dstInstItemKeys.add(k);
+              if (!resolvedInstantBillSrcIds.has(sRow.instant_bill_id)) {
+                if (directionLabel === 'toLocal') stats.addedToLocal++; else stats.addedToRemote++;
+              }
+            }
           }
         }
       };

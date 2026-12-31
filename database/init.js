@@ -133,6 +133,17 @@ async function initialize(databasePath) {
     // Non-fatal
   }
 
+  // Ensure customer_address column exists in instant_bills (for existing dev/test v9 DBs)
+  try {
+    const ibInfo = db.prepare("PRAGMA table_info(instant_bills)").all();
+    if (ibInfo && ibInfo.length > 0 && !ibInfo.some(col => col.name === 'customer_address')) {
+      db.prepare("ALTER TABLE instant_bills ADD COLUMN customer_address TEXT").run();
+      console.log('Added customer_address column to instant_bills.');
+    }
+  } catch (err) {
+    // Non-fatal
+  }
+
 
 
   // Ensure sync_tombstones table exists

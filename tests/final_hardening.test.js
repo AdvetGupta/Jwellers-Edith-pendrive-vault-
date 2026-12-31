@@ -53,12 +53,12 @@ async function run() {
 
   const base = tmpDir('je_final_');
   try {
-    // 1. app_settings.schema_version synced to 8
+    // 1. app_settings.schema_version synced to 9
     const v1 = await seedEncryptedVault(path.join(base, 'enc1'), 'vault_enc_sync', 'PassOne!11');
     await connection.open(v1.dbPath, { encryptionPassword: 'PassOne!11' });
     const sv = connection.getDb().prepare('SELECT schema_version FROM app_settings WHERE id = 1').get().schema_version;
-    assert.strictEqual(sv, 8, 'app_settings.schema_version must match highest applied migration (8)');
-    console.log('PASS 1: app_settings.schema_version accurately reports v8.');
+    assert.strictEqual(sv, 9, 'app_settings.schema_version must match highest applied migration (9)');
+    console.log('PASS 1: app_settings.schema_version accurately reports v9.');
 
     // 2. Owner changePassword re-keys AES-256-GCM encryption
     const ownerRow = connection.getDb().prepare("SELECT id FROM users WHERE username = 'owner'").get();

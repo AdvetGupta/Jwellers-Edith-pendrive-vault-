@@ -113,6 +113,14 @@ const ALLOWED_CHANNELS = [
   'bill:search',
   'bill:cancel',
 
+  'instantBill:nextNumber',
+  'instantBill:create',
+  'instantBill:update',
+  'instantBill:getById',
+  'instantBill:search',
+  'instantBill:cancel',
+  'instantBill:delete',
+
   'payment:create',
   'payment:search',
   'payment:getForBill',

@@ -16,6 +16,7 @@ const categoryService = require('./category.service');
 const productTypeService = require('./productType.service');
 const paymentService = require('./payment.service');
 const billService = require('./bill.service');
+const instantBillService = require('./instant_bill.service');
 const reportService = require('./report.service');
 const communicationService = require('./communication.service');
 
@@ -37,6 +38,7 @@ module.exports = {
   productTypeService,
   paymentService,
   billService,
+  instantBillService,
   reportService,
   communicationService
 };

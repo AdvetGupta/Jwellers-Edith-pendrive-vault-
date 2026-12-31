@@ -19,6 +19,7 @@ const DECOY_BLOCKED_WRITE_CHANNELS = new Set([
   'product:create', 'product:update', 'product:delete',
   'inventory:adjust',
   'bill:create', 'bill:cancel',
+  'instantBill:create', 'instantBill:update', 'instantBill:cancel', 'instantBill:delete',
   'payment:create',
   'communication:send'
 ]);
@@ -84,6 +85,7 @@ function registerAllIpcHandlers() {
   const productTypeIpc = require('./productType.ipc');
   const paymentIpc = require('./payment.ipc');
   const billIpc = require('./bill.ipc');
+  const instantBillIpc = require('./instant_bill.ipc');
   const communicationIpc = require('./communication.ipc');
   const reportIpc = require('./report.ipc');
   const girviIpc = require('./girvi.ipc');
@@ -111,6 +113,7 @@ function registerAllIpcHandlers() {
     ...productTypeIpc,
     ...paymentIpc,
     ...billIpc,
+    ...instantBillIpc,
     ...communicationIpc,
     ...reportIpc,
     ...girviIpc

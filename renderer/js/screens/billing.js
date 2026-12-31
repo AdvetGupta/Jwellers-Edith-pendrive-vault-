@@ -14,6 +14,7 @@ const BILLING_SCREEN = {
   _roundOff: 0,
   _isFinalizing: false,
   _isPrinting: false,
+  _mode: 'customer', // 'customer' | 'instant'
 
   async render() {
     const settings = await API.invoke('settings:getInvoiceConfig').catch(() => ({}));
@@ -22,22 +23,95 @@ const BILLING_SCREEN = {
     this._gstRate = settings.defaultGstRate || 3.0;
     return `
       <div class="billing-page">
-        <div class="page-header">
-          <h2>New Bill</h2>
-          <div class="page-header-actions">
+        <div class="page-header" style="flex-wrap:wrap;gap:10px;">
+          <div style="display:flex;align-items:center;gap:14px;flex-wrap:wrap;">
+            <h2 id="bill-page-title" style="margin:0;">${this._mode === 'instant' ? 'Instant Bill' : 'New Bill'}</h2>
+            <div style="display:flex;gap:4px;background:var(--bg-secondary);padding:3px;border-radius:8px;border:1px solid var(--border);">
+              <button type="button" class="btn btn-sm ${this._mode === 'customer' ? 'btn-primary' : 'btn-outline'}" id="bill-mode-customer" style="border:none;">Customer Bill</button>
+              <button type="button" class="btn btn-sm ${this._mode === 'instant' ? 'btn-primary' : 'btn-outline'}" id="bill-mode-instant" style="border:none;">Instant Bill</button>
+            </div>
+          </div>
+          <div class="page-header-actions" id="bill-header-actions" style="${this._mode === 'instant' ? 'display:none;' : ''}">
             <button class="btn btn-secondary" id="bill-preview-btn" style="display:none">Preview</button>
             <button class="btn btn-primary" id="bill-finalize-btn" disabled>Finalize Bill</button>
           </div>
         </div>
-        <div id="bill-content">
+        <div id="bill-content" style="${this._mode === 'instant' ? 'display:none;' : ''}">
           <div class="loading"><div class="spinner"></div></div>
         </div>
+        <div id="instant-bill-content" style="${this._mode === 'instant' ? '' : 'display:none;'}"></div>
         <div id="bill-modal-container"></div>
       </div>
     `;
   },
 
+  _bindModeToggle() {
+    const custBtn = document.getElementById('bill-mode-customer');
+    const instBtn = document.getElementById('bill-mode-instant');
+    const titleEl = document.getElementById('bill-page-title');
+    const headerActions = document.getElementById('bill-header-actions');
+    const custEl = document.getElementById('bill-content');
+    const instEl = document.getElementById('instant-bill-content');
+
+    const applyMode = async (mode) => {
+      this._mode = mode;
+      if (custBtn) custBtn.className = `btn btn-sm ${mode === 'customer' ? 'btn-primary' : 'btn-outline'}`;
+      if (instBtn) instBtn.className = `btn btn-sm ${mode === 'instant' ? 'btn-primary' : 'btn-outline'}`;
+      if (titleEl) titleEl.textContent = mode === 'instant' ? 'Instant Bill' : 'New Bill';
+      if (headerActions) headerActions.style.display = mode === 'instant' ? 'none' : '';
+      if (custEl) custEl.style.display = mode === 'instant' ? 'none' : '';
+      if (instEl) instEl.style.display = mode === 'instant' ? '' : 'none';
+      if (mode === 'instant' && instEl && typeof INSTANT_BILLING_SCREEN !== 'undefined') {
+        await INSTANT_BILLING_SCREEN.mount(instEl, this._gstRate);
+      }
+    };
+
+    custBtn?.addEventListener('click', () => applyMode('customer'));
+    instBtn?.addEventListener('click', () => applyMode('instant'));
+  },
+
+  async switchFromInstantToCustomer(items = []) {
+    this._mode = 'customer';
+    const valid = Array.isArray(items) && items.length > 0 ? items : [this._createEmptyItem()];
+    this._items = valid.map(it => ({
+      ...this._createEmptyItem(),
+      item_type: it.item_type || 'manual',
+      product_id: it.product_id || null,
+      product_name: it.item_type === 'inventory' ? (it.description || '') : '',
+      description: it.description || '',
+      metal: it.metal || '',
+      purity: it.purity || '',
+      gross_weight: it.gross_weight ?? '',
+      net_weight: it.net_weight ?? '',
+      making_charge: parseFloat(it.making_charge) || 0,
+      today_rate: parseFloat(it.today_rate) || 0,
+      price: parseFloat(it.price) || 0,
+      quantity: parseFloat(it.quantity) || 1,
+      discount_amount: parseFloat(it.discount_amount) || 0,
+      discount_percentage: parseFloat(it.discount_percentage) || 0,
+      total: parseFloat(it.total) || 0
+    }));
+    const custBtn = document.getElementById('bill-mode-customer');
+    const instBtn = document.getElementById('bill-mode-instant');
+    const titleEl = document.getElementById('bill-page-title');
+    const headerActions = document.getElementById('bill-header-actions');
+    const custEl = document.getElementById('bill-content');
+    const instEl = document.getElementById('instant-bill-content');
+    if (custBtn) custBtn.className = 'btn btn-sm btn-primary';
+    if (instBtn) instBtn.className = 'btn btn-sm btn-outline';
+    if (titleEl) titleEl.textContent = 'New Bill';
+    if (headerActions) headerActions.style.display = '';
+    if (custEl) custEl.style.display = '';
+    if (instEl) instEl.style.display = 'none';
+    const finalizeBtn = document.getElementById('bill-finalize-btn');
+    if (finalizeBtn) finalizeBtn.style.display = '';
+    await this._renderContent();
+    this._bindEvents();
+    if (typeof Toast !== 'undefined') Toast.info('Items copied to Customer Bill. Select a customer to finish.');
+  },
+
   async init(params) {
+    this._mode = 'customer';
     this._items = [this._createEmptyItem()];
     this._invoiceNumber = await API.invoke('invoice:generate').catch(() => 'INV-2026-0001');
 
@@ -59,6 +133,7 @@ const BILLING_SCREEN = {
       this._customer.khata_balance = bal || 0;
     }
 
+    this._bindModeToggle();
     await this._renderContent();
     this._bindEvents();
   },
@@ -145,20 +220,18 @@ const BILLING_SCREEN = {
             <table class="bill-items-table" id="bill-items-table">
               <thead>
                 <tr>
-                  <th style="width:80px">Type</th>
-                  <th style="width:160px">Product / Description</th>
-                  <th style="width:60px">HSN</th>
-                  <th style="width:70px">Metal</th>
-                  <th style="width:60px">Purity</th>
-                  <th style="width:65px">Gross Wt</th>
-                  <th style="width:65px">Net Wt</th>
-                  <th style="width:70px">Mkg Chg</th>
-                  <th style="width:65px">Today Rate</th>
-                  <th style="width:70px">Price</th>
-                  <th style="width:50px">Qty</th>
+                  <th style="width:85px">Type</th>
+                  <th style="width:180px">Product / Description</th>
+                  <th style="width:80px">Metal</th>
+                  <th style="width:65px">Purity</th>
+                  <th style="width:70px">Gross Wt</th>
+                  <th style="width:70px">Net Wt</th>
+                  <th style="width:75px">Mkg Chg</th>
+                  <th style="width:75px">Today Rate</th>
+                  <th style="width:55px">Qty</th>
                   <th style="width:70px">Disc (₹)</th>
-                  <th style="width:85px">Total</th>
-                  <th style="width:30px"></th>
+                  <th style="width:90px">Total</th>
+                  <th style="width:32px"></th>
                 </tr>
               </thead>
               <tbody id="bill-items-body"></tbody>
@@ -167,74 +240,91 @@ const BILLING_SCREEN = {
           </div>
         </div>
 
-        <div class="bill-section bill-summary-section">
-          <div class="bill-summary-grid">
-            <div class="bill-summary-row">
-              <span>Subtotal</span>
-              <span id="bill-sum-subtotal">₹0.00</span>
+        <div style="display:grid;grid-template-columns:repeat(auto-fit, minmax(280px, 1fr));gap:14px;">
+          <div class="bill-section bill-payment-section" style="padding:16px;">
+            <h3 style="margin:0 0 10px;font-size:15px;">Payment</h3>
+            <div class="bill-payment-row" style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:10px;">
+              <div class="bill-payment-field">
+                <label>Amount Received</label>
+                <input type="number" class="form-control" id="bill-paid-amount" value="0" min="0" step="0.01">
+              </div>
+              <div class="bill-payment-field">
+                <label>Payment Method</label>
+                <select class="form-control" id="bill-payment-method">
+                  <option value="cash">Cash</option>
+                  <option value="upi">UPI</option>
+                  <option value="card">Card</option>
+                  <option value="other">Other</option>
+                </select>
+              </div>
             </div>
-            <div class="bill-summary-row">
-              <span>Making Charges</span>
-              <span id="bill-sum-making">₹0.00</span>
-            </div>
-            <div class="bill-summary-row ${this._billType !== 'gst' ? 'hidden' : ''}" id="bill-sum-wastage-row">
-              <span>Wastage</span>
-              <span id="bill-sum-wastage">₹0.00</span>
-            </div>
-            <div class="bill-summary-row">
-              <span>Discount</span>
-              <span id="bill-sum-discount">₹0.00</span>
-            </div>
-            <div class="bill-summary-row ${this._billType !== 'gst' ? 'hidden' : ''}" id="bill-sum-taxable-row">
-              <span>Taxable Amount</span>
-              <span id="bill-sum-taxable">₹0.00</span>
-            </div>
-            <div class="bill-summary-row ${this._billType !== 'gst' ? 'hidden' : ''}" id="bill-sum-cgst-row">
-              <span>CGST (${halfGst}%)</span>
-              <span id="bill-sum-cgst">₹0.00</span>
-            </div>
-            <div class="bill-summary-row ${this._billType !== 'gst' ? 'hidden' : ''}" id="bill-sum-sgst-row">
-              <span>SGST (${halfGst}%)</span>
-              <span id="bill-sum-sgst">₹0.00</span>
-            </div>
-            <div class="bill-summary-row">
-              <span>Round Off</span>
-              <input type="number" class="form-control bill-round-off" id="bill-round-off" value="0" step="0.01">
-            </div>
-            <div class="bill-summary-row bill-summary-total">
-              <span>Grand Total</span>
-              <span id="bill-sum-grand">₹0.00</span>
-            </div>
-          </div>
-        </div>
-
-        <div class="bill-section bill-payment-section">
-          <h3>Payment</h3>
-          <div class="bill-payment-row">
-            <div class="bill-payment-field">
-              <label>Amount Received</label>
-              <input type="number" class="form-control" id="bill-paid-amount" value="0" min="0" step="0.01">
-            </div>
-            <div class="bill-payment-field">
-              <label>Payment Method</label>
-              <select class="form-control" id="bill-payment-method">
-                <option value="cash">Cash</option>
-                <option value="upi">UPI</option>
-                <option value="card">Card</option>
-                <option value="other">Other</option>
-              </select>
-            </div>
-            <div class="bill-payment-field">
+            <div class="bill-payment-field" style="margin-bottom:10px;">
               <label>Reference (UPI/Card)</label>
               <input type="text" class="form-control" id="bill-payment-ref" placeholder="Optional">
             </div>
+            <div class="bill-payment-status" id="bill-payment-status" style="margin-bottom:10px;">Status: <strong>Unpaid</strong></div>
+            <div class="bill-notes-section">
+              <label>Notes</label>
+              <textarea class="form-control" id="bill-notes" rows="2" placeholder="Optional notes..."></textarea>
+            </div>
           </div>
-          <div class="bill-payment-status" id="bill-payment-status">Status: <strong>Unpaid</strong></div>
-        </div>
 
-        <div class="bill-section bill-notes-section">
-          <label>Notes</label>
-          <textarea class="form-control" id="bill-notes" rows="2" placeholder="Optional notes..."></textarea>
+          <div class="bill-section bill-summary-section" style="padding:16px;">
+            <div class="bill-summary-grid" style="max-width:100%;">
+              <div class="bill-summary-row">
+                <span>Subtotal</span>
+                <span id="bill-sum-subtotal">₹0.00</span>
+              </div>
+              <div class="bill-summary-row">
+                <span>Making Charges</span>
+                <span id="bill-sum-making">₹0.00</span>
+              </div>
+              <div class="bill-summary-row ${this._billType !== 'gst' ? 'hidden' : ''}" id="bill-sum-wastage-row">
+                <span>Wastage</span>
+                <span id="bill-sum-wastage">₹0.00</span>
+              </div>
+              <div class="bill-summary-row">
+                <span>Discount</span>
+                <span id="bill-sum-discount">₹0.00</span>
+              </div>
+              <div class="bill-summary-row ${this._billType !== 'gst' ? 'hidden' : ''}" id="bill-sum-taxable-row">
+                <span>Taxable Amount</span>
+                <span id="bill-sum-taxable">₹0.00</span>
+              </div>
+              <div class="bill-summary-row ${this._billType !== 'gst' ? 'hidden' : ''}" id="bill-sum-cgst-row">
+                <span>CGST (${halfGst}%)</span>
+                <span id="bill-sum-cgst">₹0.00</span>
+              </div>
+              <div class="bill-summary-row ${this._billType !== 'gst' ? 'hidden' : ''}" id="bill-sum-sgst-row">
+                <span>SGST (${halfGst}%)</span>
+                <span id="bill-sum-sgst">₹0.00</span>
+              </div>
+              <div class="bill-summary-row">
+                <span>Round Off</span>
+                <input type="number" class="form-control bill-round-off" id="bill-round-off" value="0" step="0.01">
+              </div>
+              <div class="bill-summary-row bill-summary-total">
+                <span>Grand Total</span>
+                <span id="bill-sum-grand">₹0.00</span>
+              </div>
+              <div class="bill-summary-row" style="color:var(--success, #27ae60);">
+                <span>Amount Paid</span>
+                <span id="bill-sum-paid">− ₹0.00</span>
+              </div>
+              <div class="bill-summary-row" style="border-top:1px solid var(--border);padding-top:6px;margin-top:4px;font-weight:600;">
+                <span>Current Bill Balance</span>
+                <span id="bill-sum-bill-balance">₹0.00</span>
+              </div>
+              <div class="bill-summary-row" id="bill-sum-old-dues-row">
+                <span id="bill-sum-old-dues-label">Old Dues</span>
+                <span id="bill-sum-old-dues">₹0.00</span>
+              </div>
+              <div class="bill-summary-row bill-summary-total" style="border-bottom:2px solid var(--border);padding-bottom:6px;">
+                <span id="bill-sum-total-due-label">Total Balance Due</span>
+                <span id="bill-sum-total-due">₹0.00</span>
+              </div>
+            </div>
+          </div>
         </div>
       </div>
     `;
@@ -266,7 +356,6 @@ const BILLING_SCREEN = {
           <input type="text" class="form-control item-desc" data-idx="${idx}" value="${this._escape(productVal)}" placeholder="${isInventory ? 'Search / select product...' : 'Enter description...'}" list="product-list">
           <div class="item-product-results" id="item-prod-results-${idx}"></div>
         </td>
-        <td><input type="text" class="form-control item-hsn" data-idx="${idx}" value="${this._escape(item.hsn_code)}" placeholder="HSN"></td>
         <td><input type="text" class="form-control item-metal" data-idx="${idx}" value="${this._escape(item.metal)}" placeholder="Metal" list="metal-list-${idx}">
           <datalist id="metal-list-${idx}">
             <option value="Gold">
@@ -289,7 +378,6 @@ const BILLING_SCREEN = {
         <td><input type="number" class="form-control item-net-wt" data-idx="${idx}" value="${item.net_weight}" step="0.001" min="0" placeholder="0"></td>
         <td><input type="number" class="form-control item-making" data-idx="${idx}" value="${item.making_charge}" step="0.01" min="0" placeholder="0"></td>
         <td><input type="number" class="form-control item-today-rate" data-idx="${idx}" value="${item.today_rate}" step="0.01" min="0" placeholder="0"></td>
-        <td><input type="number" class="form-control item-price" data-idx="${idx}" value="${item.price}" step="0.01" min="0" placeholder="Auto" readonly style="background:var(--bg-secondary);cursor:default"></td>
         <td><input type="number" class="form-control item-qty" data-idx="${idx}" value="${item.quantity}" step="1" min="1" placeholder="1"></td>
         <td><input type="number" class="form-control item-disc" data-idx="${idx}" value="${item.discount_amount || 0}" step="1" min="0" placeholder="0"></td>
         <td><span class="item-total" id="item-total-${idx}">₹${(item.total || 0).toFixed(2)}</span></td>
@@ -351,7 +439,7 @@ const BILLING_SCREEN = {
       });
     });
 
-    const recalcFields = ['.item-desc', '.item-hsn', '.item-metal', '.item-purity', '.item-gross-wt',
+    const recalcFields = ['.item-desc', '.item-metal', '.item-purity', '.item-gross-wt',
       '.item-net-wt', '.item-making', '.item-today-rate', '.item-qty', '.item-disc'];
     recalcFields.forEach(cls => {
       document.querySelectorAll(cls).forEach(el => {
@@ -442,14 +530,8 @@ const BILLING_SCREEN = {
       item.gross_weight = row.querySelector('.item-gross-wt')?.value || item.gross_weight;
       item.net_weight = netWt;
 
-      const priceInput = row.querySelector('.item-price');
-      if (priceInput) priceInput.value = price.toFixed(2);
-
       if (row.querySelector('.item-desc')) {
         item.description = row.querySelector('.item-desc').value;
-      }
-      if (row.querySelector('.item-hsn')) {
-        item.hsn_code = row.querySelector('.item-hsn').value;
       }
       if (row.querySelector('.item-metal')) {
         item.metal = row.querySelector('.item-metal').value;
@@ -504,6 +586,43 @@ const BILLING_SCREEN = {
     document.getElementById('bill-sum-grand').textContent = `₹${grandTotal.toFixed(2)}`;
 
     const paidAmount = parseFloat(document.getElementById('bill-paid-amount')?.value) || 0;
+    const r2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
+    const paid = r2(paidAmount);
+    const billBal = r2(grandTotal - paid);
+    const oldDues = r2(this._customer ? (this._customer.khata_balance || 0) : 0);
+    const totalDue = r2(billBal + oldDues);
+
+    const paidEl = document.getElementById('bill-sum-paid');
+    const billBalEl = document.getElementById('bill-sum-bill-balance');
+    const oldDuesLblEl = document.getElementById('bill-sum-old-dues-label');
+    const oldDuesEl = document.getElementById('bill-sum-old-dues');
+    const totalDueLblEl = document.getElementById('bill-sum-total-due-label');
+    const totalDueEl = document.getElementById('bill-sum-total-due');
+    if (paidEl) paidEl.textContent = `− ₹${paid.toFixed(2)}`;
+    if (billBalEl) billBalEl.textContent = `₹${billBal.toFixed(2)}`;
+    if (oldDuesLblEl && oldDuesEl) {
+      if (oldDues > 0) {
+        oldDuesLblEl.textContent = 'Old Dues';
+        oldDuesEl.textContent = `+ ₹${oldDues.toFixed(2)}`;
+        oldDuesEl.style.color = 'var(--danger, #e74c3c)';
+        oldDuesLblEl.style.color = 'var(--danger, #e74c3c)';
+      } else if (oldDues < 0) {
+        oldDuesLblEl.textContent = 'Old Credit';
+        oldDuesEl.textContent = `− ₹${Math.abs(oldDues).toFixed(2)}`;
+        oldDuesEl.style.color = 'var(--success, #27ae60)';
+        oldDuesLblEl.style.color = 'var(--success, #27ae60)';
+      } else {
+        oldDuesLblEl.textContent = 'Old Dues';
+        oldDuesEl.textContent = '₹0.00';
+        oldDuesEl.style.color = '';
+        oldDuesLblEl.style.color = '';
+      }
+    }
+    if (totalDueLblEl && totalDueEl) {
+      totalDueLblEl.textContent = totalDue < 0 ? 'Net Credit Balance' : 'Total Balance Due';
+      totalDueEl.textContent = totalDue < 0 ? `₹${Math.abs(totalDue).toFixed(2)} Cr` : `₹${totalDue.toFixed(2)}`;
+    }
+
     this._updatePaymentStatus(paidAmount, grandTotal);
     this._updateFinalizeBtn(grandTotal);
   },
@@ -854,7 +973,7 @@ const BILLING_SCREEN = {
         roundOff: bill.round_off || 0,
         grandTotal: bill.grand_total || 0,
         paidAmount: bill.paid_amount || 0,
-        paymentMethod: '',
+        paymentMethod: bill.paid_amount > 0 ? (this._paymentMethod || '') : '',
         paymentStatus: bill.payment_status || 'Unpaid',
         balance: bill.balance_amount || 0
       };
@@ -864,6 +983,8 @@ const BILLING_SCREEN = {
       this._customer = null;
       this._items = [this._createEmptyItem()];
       this._paidAmount = 0;
+      const finalizeBtn = document.getElementById('bill-finalize-btn');
+      if (finalizeBtn) finalizeBtn.style.display = '';
       this._renderContent();
       this._bindEvents();
     });
@@ -1094,8 +1215,13 @@ const BILLING_SCREEN = {
     const s = data.settings || {};
     const halfGst = data.billType === 'gst' ? (data.gstRate / 2).toFixed(2) : '0.00';
     const cust = data.customer || {};
-    const khataBefore = data.khataBefore || 0;
-    const oldDues = khataBefore > 0 ? `Old Dues: ₹${khataBefore.toFixed(2)}` : '';
+    const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
+    const khataBefore = round2(data.khataBefore || 0);
+    const grandTotal = round2(data.grandTotal || 0);
+    const paidAmount = round2(data.paidAmount || 0);
+    const billBalance = round2(grandTotal - paidAmount);
+    const totalPayable = round2(billBalance + khataBefore);
+    const methodSuffix = data.paymentMethod ? ` (${this._escape(String(data.paymentMethod).toUpperCase())})` : '';
     w.document.write(`
       <!DOCTYPE html><html><head>
       <title>Invoice - ${data.invoiceNumber}</title>
@@ -1113,10 +1239,14 @@ const BILLING_SCREEN = {
         th { background: #f5f5f5; padding: 8px; text-align: left; font-size: 12px; border-bottom: 2px solid #ddd; }
         td { padding: 8px; font-size: 13px; border-bottom: 1px solid #eee; }
         .amt { text-align: right; }
-        .totals { width: 300px; margin-left: auto; }
-        .totals-row { display: flex; justify-content: space-between; padding: 4px 0; font-size: 13px; }
-        .totals-total { font-weight: bold; font-size: 16px; border-top: 2px solid #333; padding-top: 8px; margin-top: 8px; }
-        .payment-info { margin-top: 16px; padding-top: 12px; border-top: 1px solid #ddd; font-size: 13px; }
+        .totals { width: 320px; margin-left: auto; }
+        .totals-row { display: flex; justify-content: space-between; padding: 5px 0; font-size: 13px; }
+        .totals-total { font-weight: bold; font-size: 15px; border-top: 2px solid #333; padding-top: 8px; margin-top: 6px; }
+        .totals-subtotal-sep { border-top: 1px solid #bbb; padding-top: 6px; margin-top: 4px; font-weight: 600; }
+        .totals-net { font-weight: bold; font-size: 16px; border-top: 2px solid #333; border-bottom: 2px solid #333; padding: 8px 0; margin-top: 6px; }
+        .totals-paid { color: #27ae60; }
+        .totals-old-due { color: #c0392b; }
+        .payment-info { margin-top: 14px; padding-top: 10px; border-top: 1px solid #ddd; font-size: 12px; color: #555; text-align: right; }
         .footer { text-align: center; margin-top: 24px; font-size: 11px; color: #999; }
         @media print { body { padding: 0; } .no-print { display: none; } }
       </style></head><body>
@@ -1139,25 +1269,21 @@ const BILLING_SCREEN = {
             <p><strong>${data.invoiceNumber}</strong></p>
             <p>Date: ${data.billDate}</p>
             <p>Type: ${data.billType.toUpperCase()}</p>
-            ${oldDues ? `<p style="color:#c0392b">${oldDues}</p>` : ''}
           </div>
         </div>
         <table>
           <thead><tr>
             <th>#</th><th>Description</th>
-            ${data.billType === 'gst' ? '<th>HSN</th>' : ''}
-            <th>Metal/Purity</th><th>Wt</th><th>Today Rate</th><th>Price</th><th>Qty</th><th>Mkg</th>
+            <th>Metal/Purity</th><th>Wt</th><th>Today Rate</th><th>Qty</th><th>Mkg</th>
             <th class="amt">Total</th>
           </tr></thead>
           <tbody>
             ${data.items.map((row, i) => `<tr>
               <td>${i + 1}</td>
               <td>${this._escape(row.item.description || row.item.product_name || 'Item')}</td>
-              ${data.billType === 'gst' ? `<td>${row.item.hsn_code || '-'}</td>` : ''}
-              <td>${row.item.metal || ''} ${row.item.purity || ''}</td>
-              <td>${row.item.gross_weight || '-'}</td>
+              <td>${this._escape(row.item.metal || '')} ${this._escape(row.item.purity || '')}</td>
+              <td>${row.item.net_weight || row.item.gross_weight || '-'}</td>
               <td class="amt">${row.todayRate ? '₹' + row.todayRate.toFixed(2) : '-'}</td>
-              <td class="amt">₹${row.price.toFixed(2)}</td>
               <td class="amt">${row.qty}</td>
               <td class="amt">₹${row.making.toFixed(2)}</td>
               <td class="amt">₹${(row.lineTotal).toFixed(2)}</td>
@@ -1174,12 +1300,20 @@ const BILLING_SCREEN = {
           <div class="totals-row"><span>SGST (${halfGst}%)</span><span>₹${data.sgstTotal.toFixed(2)}</span></div>
           ` : ''}
           <div class="totals-row"><span>Round Off</span><span>${data.roundOff >= 0 ? '+' : ''}${data.roundOff.toFixed(2)}</span></div>
-          <div class="totals-row totals-total"><span>Grand Total</span><span>₹${data.grandTotal.toFixed(2)}</span></div>
+          <div class="totals-row totals-total"><span>Grand Total</span><span>₹${grandTotal.toFixed(2)}</span></div>
+          <div class="totals-row totals-paid"><span>Amount Paid${methodSuffix}</span><span>− ₹${paidAmount.toFixed(2)}</span></div>
+          <div class="totals-row totals-subtotal-sep"><span>Current Bill Balance</span><span>₹${billBalance.toFixed(2)}</span></div>
+          <div class="totals-row ${khataBefore > 0 ? 'totals-old-due' : (khataBefore < 0 ? 'totals-paid' : '')}">
+            <span>${khataBefore < 0 ? 'Old Credit' : 'Old Dues'}</span>
+            <span>${khataBefore > 0 ? '+ ₹' + khataBefore.toFixed(2) : (khataBefore < 0 ? '− ₹' + Math.abs(khataBefore).toFixed(2) : '₹0.00')}</span>
+          </div>
+          <div class="totals-row totals-net">
+            <span>${totalPayable < 0 ? 'Net Credit Balance' : 'Total Balance Due'}</span>
+            <span>${totalPayable < 0 ? '₹' + Math.abs(totalPayable).toFixed(2) + ' Cr' : '₹' + totalPayable.toFixed(2)}</span>
+          </div>
         </div>
         <div class="payment-info">
-          <p>Payment: <strong>${data.paymentStatus}</strong>
-          ${data.paidAmount > 0 ? `| Paid: ₹${data.paidAmount.toFixed(2)} | Method: ${data.paymentMethod}` : ''}
-          ${data.balance > 0 ? `| Balance: ₹${data.balance.toFixed(2)}` : ''}</p>
+          Payment Status: <strong>${this._escape(String(data.paymentStatus || '').toUpperCase())}</strong>
         </div>
         <div class="footer">
           <p>Thank you for your business!</p>

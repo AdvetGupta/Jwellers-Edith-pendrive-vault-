@@ -66,7 +66,7 @@ async function runTests() {
       const expectedTables = [
         'activity_logs', 'app_settings', 'authorized_devices', 'backup_history', 'bill_items', 'bills',
         'categories', 'communication_logs', 'customers', 'girvi_import_batches',
-        'girvi_loans', 'girvi_transactions', 'inventory_movements',
+        'girvi_loans', 'girvi_transactions', 'instant_bill_items', 'instant_bills', 'inventory_movements',
         'khata_transactions', 'membership_levels', 'migration_batches',
         'payment_allocations', 'payments', 'permissions', 'product_types',
         'products', 'role_permissions', 'roles', 'schema_migrations',
